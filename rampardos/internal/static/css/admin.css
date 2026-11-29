@@ -263,14 +263,14 @@ code { color: var(--app-accent-text); }
 
 .mobile-topbar { display: none; }
 
+/* The content fills the window at every width: the grids and tables scale
+   with it, and forms keep their own measure (.form-narrow). */
 .content {
     flex: 1;
     padding: 1.75rem 2rem 3rem;
     width: 100%;
-    max-width: 1440px;
+    min-width: 0;
 }
-
-.content.content-full { max-width: none; }
 
 .sidebar-backdrop { display: none; }
 
@@ -382,7 +382,11 @@ code { color: var(--app-accent-text); }
 }
 
 .kpi-value {
-    font-size: 1.65rem;
+    /* Two tiles share a phone's width: shrink rather than break 12,345,678. */
+    font-size: clamp(1.2rem, .95rem + 1.1vw, 1.65rem);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-weight: 650;
     letter-spacing: -.03em;
     color: var(--bs-emphasis-color);
@@ -443,7 +447,43 @@ code { color: var(--app-accent-text); }
     text-align: end;
 }
 
-.table .num { text-align: end; font-variant-numeric: tabular-nums; }
+.table .num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Phones: rows of a .table-stack table become stacked blocks, so the status
+   and action cells stay on screen instead of behind a sideways scroll.
+   Cells flow in a wrapping line: .cell-main takes the room on the first
+   line, .cell-full gets a line of its own at the end, and data-label
+   prefixes a bare value that needs its column header. */
+@media (max-width: 575.98px) {
+    .table-stack thead { display: none; }
+    .table-stack, .table-stack > tbody { display: block; width: 100% !important; }
+    .table-stack > tbody > tr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .4rem .75rem;
+        padding: .8rem 1rem;
+        border-bottom: 1px solid var(--app-border);
+    }
+    .table-stack > tbody > tr:last-child { border-bottom: 0; }
+    .table-stack > tbody > tr > * {
+        display: block;
+        padding: 0 !important;
+        border: 0;
+        box-shadow: none !important;
+        width: auto !important;
+        text-align: start;
+    }
+    .table-stack > tbody > tr > .cell-main { flex: 1 1 12rem; min-width: 0; }
+    .table-stack > tbody > tr > .cell-full { flex: 1 1 100%; order: 10; }
+    .table-stack > tbody > tr > .actions { margin-left: auto; }
+    .table-stack > tbody > tr > [colspan] { flex: 1 1 100%; }
+    .table-stack > tbody > tr > [data-label]::before {
+        content: attr(data-label) " ";
+        color: var(--app-muted);
+        font-size: .78rem;
+    }
+}
 
 /* Wide tables scroll inside their card on small screens. */
 .table-card { overflow-x: auto; }
@@ -467,6 +507,9 @@ code { color: var(--app-accent-text); }
     background: var(--app-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238d97a8' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat .65rem center !important;
 }
 .dt-search { margin: 0 !important; }
+@media (max-width: 575.98px) {
+    .dt-search, .dt-search input { width: 100%; min-width: 0; }
+}
 .dt-info { color: var(--app-muted); font-size: .85rem; }
 table.dataTable thead > tr > th.dt-orderable-asc:hover,
 table.dataTable thead > tr > th.dt-orderable-desc:hover { outline: none !important; }
@@ -599,6 +642,10 @@ table.dataTable thead > tr > th.dt-orderable-desc:hover { outline: none !importa
 
 .hit-bar .fill { display: block; height: 100%; background: var(--app-success); border-radius: inherit; }
 
+@media (max-width: 575.98px) {
+    .hit-table .hit-bar .track { display: none; }
+}
+
 .progress { --bs-progress-bg: var(--app-surface-3); --bs-progress-bar-bg: var(--app-accent); height: .5rem; border-radius: 999px; }
 
 .dropdown-menu {
@@ -654,18 +701,34 @@ table.dataTable thead > tr > th.dt-orderable-desc:hover { outline: none !importa
     border: 1px solid var(--app-border);
 }
 
+@media (max-width: 575.98px) {
+    .style-preview { width: 72px; height: 72px; }
+}
+
 /* ---------- Map page ---------- */
 
 .map-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-rows: minmax(0, 1fr);
     gap: 1rem;
-    /* viewport minus content padding and the page header */
-    height: calc(100vh - 9.5rem);
     min-height: 480px;
 }
 
 .content-full { padding-bottom: 1.5rem; }
+
+/* Side by side, the map fills the window below the page header, however
+   many lines the header wraps to. */
+@media (min-width: 1200px) {
+    .content-map {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        height: 100dvh;
+    }
+    .content-map .page-header { flex: none; }
+    .content-map .map-layout { flex: 1 1 0; }
+}
 
 .map-frame {
     position: relative;
@@ -740,9 +803,16 @@ table.dataTable thead > tr > th.dt-orderable-desc:hover { outline: none !importa
 [data-bs-theme=dark] .leaflet-control-attribution { background: rgba(13, 16, 21, .7) !important; color: #aab; }
 .leaflet-control-scale-line { background: rgba(255, 255, 255, .7); }
 
+/* Stacked, the panel's cards share the width in columns. */
 @media (max-width: 1199.98px) {
-    .map-layout { grid-template-columns: 1fr; height: auto; }
-    .map-frame { height: 60vh; }
+    .map-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; min-height: 0; }
+    .map-frame { height: 60vh; min-height: 320px; }
+    .map-panel {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+        align-items: start;
+        overflow: visible;
+    }
 }
 
 /* ---------- Login ---------- */

@@ -90,7 +90,7 @@
                     <button class="icon-button" type="button" onclick="toggleSidebar()" aria-label="Open navigation"><i class="fas fa-bars"></i></button>
                     <a class="sidebar-brand" href="/admin/stats"><span class="brand-mark"><i class="fas fa-map-marked-alt"></i></span> Rampardos</a>
                 </header>
-                <main class="content{{if or (eq .PageID "map") (eq .PageID "templates-edit")}} content-full{{end}}">
+                <main class="content{{if eq .PageID "map"}} content-full content-map{{end}}">
                     {{template "content" .}}
                 </main>
             </div>

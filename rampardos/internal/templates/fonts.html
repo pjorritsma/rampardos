@@ -68,7 +68,7 @@
 </div>
 
 <div class="card table-card">
-    <table id="table" class="table table-hover w-100">
+    <table id="table" class="table table-hover table-stack w-100">
         <thead>
             <tr>
                 <th>Font</th>
@@ -79,8 +79,8 @@
         <tbody>
             {{range .Fonts}}
             <tr>
-                <td class="fw-medium">{{.}}</td>
-                <td><span class="font-sample" data-font="preview-{{.}}">Loading…</span></td>
+                <td class="fw-medium cell-main">{{.}}</td>
+                <td class="cell-full"><span class="font-sample" data-font="preview-{{.}}">Loading…</span></td>
                 <td class="actions">
                     <button class="btn btn-sm btn-danger-soft" onclick="deleteFont(this, {{.}})" title="Delete font" aria-label="Delete font"><i class="fas fa-trash"></i></button>
                 </td>

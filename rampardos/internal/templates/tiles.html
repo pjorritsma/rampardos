@@ -41,7 +41,7 @@
         <h2 class="card-title"><i class="fas fa-layer-group"></i> Per style</h2>
         <span class="card-hint" id="scanState"></span>
     </div>
-    <table class="table table-hover">
+    <table class="table table-hover table-stack">
         <thead>
             <tr>
                 <th>Style</th>
@@ -87,7 +87,7 @@
         }
         st.styles.forEach(function (s) {
             var share = st.totalBytes ? s.bytes / st.totalBytes * 100 : 0;
-            var name = $('<td>');
+            var name = $('<td class="cell-main">');
             if (s.known) name.append($('<code>').text(s.style));
             else name.append($('<span class="text-body-secondary">').text('Unknown style')).append(' ').append($('<span class="status status-warning no-dot">').text('orphaned').attr('title', 'Tiles of a style that is no longer installed'));
             var bar = $('<span class="hit-bar w-100">').append(
@@ -98,9 +98,9 @@
                 .on('click', function () { purge(s); });
             rows.append($('<tr>').append(
                 name,
-                $('<td class="num">').text(formatNumber(s.files)),
-                $('<td class="num">').text(formatBytes(s.bytes)),
-                $('<td>').append(bar),
+                $('<td class="num" data-label="Tiles">').text(formatNumber(s.files)),
+                $('<td class="num" data-label="Size">').text(formatBytes(s.bytes)),
+                $('<td class="cell-full">').append(bar),
                 $('<td class="actions">').append(btn)));
         });
     }

@@ -44,7 +44,7 @@
 </div>
 
 <div class="card table-card">
-    <table id="table" class="table table-hover w-100">
+    <table id="table" class="table table-hover table-stack w-100">
         <thead>
             <tr>
                 <th style="width: 140px">Preview</th>
@@ -66,14 +66,14 @@
                              src="/staticmap?style={{.ID}}&latitude={{$.PreviewLatitude}}&longitude={{$.PreviewLongitude}}&zoom=15&width=120&height=120&scale=2&v={{$.ContentVersion}}">
                     </a>
                 </td>
-                <td>
+                <td class="cell-main">
                     <div class="fw-semibold">{{.Name}}</div>
                     <code class="small">{{.ID}}</code>
                 </td>
                 <td>
                     {{if .IsExternal}}<span class="status status-info no-dot">External</span>{{else}}<span class="status status-accent no-dot">Local</span>{{end}}
                 </td>
-                <td>
+                <td class="cell-full">
                     {{if .Analysis}}
                     <div class="d-flex flex-column gap-1 small">
                         {{if not .Analysis.MissingFonts}}

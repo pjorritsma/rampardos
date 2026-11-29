@@ -6,11 +6,11 @@
 
 {{define "hitTable"}}
 {{if .}}
-<table class="table table-hover">
+<table class="table table-hover hit-table">
     <thead>
         <tr>
             <th>Name</th>
-            <th class="num">Cached</th>
+            <th class="num d-none d-sm-table-cell">Cached</th>
             <th class="num">Total</th>
             <th class="num">Hit rate</th>
         </tr>
@@ -19,7 +19,7 @@
         {{range .}}
         <tr>
             <td><code>{{.Key}}</code></td>
-            <td class="num">{{num .Cached}}</td>
+            <td class="num d-none d-sm-table-cell">{{num .Cached}}</td>
             <td class="num">{{num .Total}}</td>
             <td class="num">
                 <span class="hit-bar"><span class="track"><span class="fill" style="width: {{.Percent}}%"></span></span>{{.Percent}}%</span>
@@ -123,7 +123,7 @@
         </div>
     </div>
 
-    <div class="col-12 col-lg-6">
+    <div class="col-12 col-xl-6">
         <div class="card h-100 table-card">
             <div class="card-header">
                 <h2 class="card-title"><i class="fas fa-th"></i> Tile cache</h2>
@@ -132,7 +132,7 @@
             {{template "hitTable" .TileHitRatios}}
         </div>
     </div>
-    <div class="col-12 col-lg-6">
+    <div class="col-12 col-xl-6">
         <div class="card h-100 table-card">
             <div class="card-header">
                 <h2 class="card-title"><i class="fas fa-image"></i> Static map cache</h2>
@@ -141,7 +141,7 @@
             {{template "hitTable" .StaticMapHitRatios}}
         </div>
     </div>
-    <div class="col-12 col-lg-6">
+    <div class="col-12 col-xl-6">
         <div class="card h-100 table-card">
             <div class="card-header">
                 <h2 class="card-title"><i class="fas fa-map-marker-alt"></i> Marker cache</h2>
@@ -150,7 +150,7 @@
             {{template "hitTable" .MarkerHitRatios}}
         </div>
     </div>
-    <div class="col-12 col-lg-6">
+    <div class="col-12 col-xl-6">
         <div class="card h-100 table-card">
             <div class="card-header">
                 <h2 class="card-title"><i class="fas fa-code"></i> Template renders</h2>
