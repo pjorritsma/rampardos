@@ -348,7 +348,8 @@ code { color: var(--app-accent-text); }
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: .75rem;
+    flex-wrap: wrap;
+    gap: .35rem .75rem;
     border-bottom-color: var(--app-border);
 }
 
@@ -360,6 +361,8 @@ code { color: var(--app-accent-text); }
     display: flex;
     align-items: center;
     gap: .55rem;
+    /* A long hint wraps to its own line instead of breaking the title. */
+    white-space: nowrap;
 }
 
 .card-title i { color: var(--app-faint); font-size: .9rem; }
@@ -507,8 +510,16 @@ code { color: var(--app-accent-text); }
     background: var(--app-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238d97a8' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat .65rem center !important;
 }
 .dt-search { margin: 0 !important; }
+/* DataTables gives each layout cell a top margin and leaves an empty start
+   cell (no length menu), which stacks into a blank band above the search
+   on phones. Its own input rule (width:auto, margin-left) is more specific
+   than .dt-search input, hence the qualified selector. */
+.table-card .dt-container > .row > * { margin-top: 0; }
+.table-card .dt-container > .row > .dt-layout-start:empty { display: none; }
+.table-card div.dt-container div.dt-search input { margin-left: 0; }
 @media (max-width: 575.98px) {
-    .dt-search, .dt-search input { width: 100%; min-width: 0; }
+    .table-card div.dt-container div.dt-search,
+    .table-card div.dt-container div.dt-search input { width: 100%; min-width: 0; }
 }
 .dt-info { color: var(--app-muted); font-size: .85rem; }
 table.dataTable thead > tr > th.dt-orderable-asc:hover,
