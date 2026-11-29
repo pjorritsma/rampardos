@@ -312,3 +312,20 @@ visible in the code.
 - External styles download from a third party: a seed for one is capped
   at `MaxExternalSeedTiles` and runs with concurrency 1. A careless
   whole-country seed of Google Satellite earned 404s within seconds.
+- `clipToCoverage` limits a seed to tiles overlapping an active
+  dataset's bounds; it never caps zoom, since clients do request tiles
+  past the dataset's maxzoom (the renderer overzooms). The map's count
+  comes from `/seed/estimate`, which shares `planSeed` with the start,
+  so the number shown is the job that runs. Unknown coverage (a dataset
+  without bounds) seeds the whole area. After a selective combine every
+  pre-existing dataset counts as active (the selection isn't recorded):
+  over-counting only clips less.
+
+## Public API: TileJSON and CORS
+
+- TileJSON is `/tile/{file}` with a `.json` suffix check, not
+  `/tile/{style}.json`: style IDs may contain dots, and chi ends a
+  `{param}` at the first one.
+- CORS wraps only the public read routes (tiles, TileJSON, `/styles`),
+  never with credentials. Keep it off `/admin`, where
+  `CrossOriginProtection` is the CSRF defence.

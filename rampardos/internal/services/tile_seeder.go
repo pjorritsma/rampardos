@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,13 @@ type SeedRequest struct {
 	TileSize    int                `json:"tileSize"`
 	Format      models.ImageFormat `json:"format"`
 	Concurrency int                `json:"concurrency"`
+	// ClipToCoverage asks to seed only tiles that overlap the active
+	// datasets. The handler resolves it into Coverage.
+	ClipToCoverage bool `json:"clipToCoverage"`
+	// Coverage, when non-nil, limits the job to tiles that overlap one
+	// of these west, south, east, north rectangles. Empty but non-nil
+	// means nothing to seed. Set server-side, never from the client.
+	Coverage [][4]float64 `json:"-"`
 }
 
 // SeedStatus is a snapshot of the current or last seed job.
@@ -60,6 +68,10 @@ type SeedStatus struct {
 
 // ErrSeedRunning is returned when a job is already running.
 var ErrSeedRunning = errors.New("a seed job is already running")
+
+// ErrSeedEmpty is returned for a job that covers no tiles: its area
+// lies outside the dataset coverage it was clipped to.
+var ErrSeedEmpty = errors.New("the area does not overlap the active dataset: nothing to seed")
 
 // TileSeeder runs one seed job at a time in the background.
 type TileSeeder struct {
@@ -162,12 +174,98 @@ func tileRange(b [4]float64, z int) (x0, x1, y0, y1 int) {
 	return lonToX(b[0]), lonToX(b[2]), latToY(b[3]), latToY(b[1])
 }
 
+// tileRect is an inclusive range of tile columns and rows.
+type tileRect struct{ x0, x1, y0, y1 int }
+
+// intersectBounds returns the overlap of two west, south, east, north
+// rectangles, and false when they do not overlap.
+func intersectBounds(a, b [4]float64) ([4]float64, bool) {
+	o := [4]float64{max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])}
+	return o, o[0] < o[2] && o[1] < o[3]
+}
+
+// seedRects returns the tile ranges a request covers at zoom z: its
+// bounds, or, with Coverage, the overlap with each coverage rectangle.
+// The ranges may overlap one another.
+func seedRects(r SeedRequest, z int) []tileRect {
+	if r.Coverage == nil {
+		x0, x1, y0, y1 := tileRange(r.Bounds, z)
+		return []tileRect{{x0, x1, y0, y1}}
+	}
+	out := make([]tileRect, 0, len(r.Coverage))
+	for _, c := range r.Coverage {
+		b, ok := intersectBounds(r.Bounds, c)
+		if !ok {
+			continue
+		}
+		x0, x1, y0, y1 := tileRange(b, z)
+		out = append(out, tileRect{x0, x1, y0, y1})
+	}
+	return out
+}
+
+// tileSpan is a run of columns that the same rows cover.
+type tileSpan struct {
+	x0, x1 int      // inclusive columns
+	ys     [][2]int // disjoint, sorted, inclusive row ranges
+}
+
+// tileSpans splits possibly overlapping ranges into column runs, each
+// with its merged rows, so every tile is counted and visited once. No
+// range starts or ends inside a run, so the rows are the same for every
+// column in it.
+func tileSpans(rects []tileRect) []tileSpan {
+	edges := make([]int, 0, 2*len(rects))
+	for _, r := range rects {
+		edges = append(edges, r.x0, r.x1+1)
+	}
+	slices.Sort(edges)
+	edges = slices.Compact(edges)
+
+	var out []tileSpan
+	for i := 0; i+1 < len(edges); i++ {
+		x := edges[i]
+		var ys [][2]int
+		for _, r := range rects {
+			if r.x0 <= x && x <= r.x1 {
+				ys = append(ys, [2]int{r.y0, r.y1})
+			}
+		}
+		if len(ys) == 0 {
+			continue
+		}
+		out = append(out, tileSpan{x0: x, x1: edges[i+1] - 1, ys: mergeRanges(ys)})
+	}
+	return out
+}
+
+// mergeRanges sorts inclusive ranges and joins those that overlap or
+// touch.
+func mergeRanges(rs [][2]int) [][2]int {
+	slices.SortFunc(rs, func(a, b [2]int) int { return a[0] - b[0] })
+	out := rs[:1]
+	for _, r := range rs[1:] {
+		last := &out[len(out)-1]
+		if r[0] <= last[1]+1 {
+			last[1] = max(last[1], r[1])
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // CountSeedTiles returns how many tiles a request covers.
 func CountSeedTiles(r SeedRequest) int64 {
 	var total int64
 	for z := r.MinZoom; z <= r.MaxZoom; z++ {
-		x0, x1, y0, y1 := tileRange(r.Bounds, z)
-		total += int64(x1-x0+1) * int64(y1-y0+1)
+		for _, sp := range tileSpans(seedRects(r, z)) {
+			var rows int64
+			for _, y := range sp.ys {
+				rows += int64(y[1] - y[0] + 1)
+			}
+			total += int64(sp.x1-sp.x0+1) * rows
+		}
 		if total > math.MaxInt32 {
 			return total
 		}
@@ -181,6 +279,9 @@ func (s *TileSeeder) Start(req SeedRequest) (int64, error) {
 		return 0, err
 	}
 	total := CountSeedTiles(req)
+	if total == 0 {
+		return 0, ErrSeedEmpty
+	}
 	if total > MaxSeedTiles {
 		return total, fmt.Errorf("%d tiles is more than the %d a seed job may cover; pick a smaller area or zoom range", total, MaxSeedTiles)
 	}
@@ -236,13 +337,16 @@ func (s *TileSeeder) run(ctx context.Context, req SeedRequest) {
 
 feed:
 	for z := req.MinZoom; z <= req.MaxZoom; z++ {
-		x0, x1, y0, y1 := tileRange(req.Bounds, z)
-		for x := x0; x <= x1; x++ {
-			for y := y0; y <= y1; y++ {
-				select {
-				case tiles <- seedTile{z, x, y}:
-				case <-ctx.Done():
-					break feed
+		for _, sp := range tileSpans(seedRects(req, z)) {
+			for x := sp.x0; x <= sp.x1; x++ {
+				for _, ys := range sp.ys {
+					for y := ys[0]; y <= ys[1]; y++ {
+						select {
+						case tiles <- seedTile{z, x, y}:
+						case <-ctx.Done():
+							break feed
+						}
+					}
 				}
 			}
 		}

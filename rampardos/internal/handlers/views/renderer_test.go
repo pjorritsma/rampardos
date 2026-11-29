@@ -54,7 +54,7 @@ func TestAdminPagesRender(t *testing.T) {
 		"templates_edit.html":      TemplatesEditContext{BaseContext: base, PageID: "templates", TemplateName: "pokemon", TemplateContent: "{}"},
 		"convert.html":             ConvertContext{BaseContext: base, PageID: "convert"},
 		"map.html": MapContext{
-			BaseContext: base, PageID: "map", CenterLat: 52.1, CenterLng: 5.1, MaxSeedTiles: 1000, MaxExternalSeedTiles: 10,
+			BaseContext: base, PageID: "map", CenterLat: 52.1, CenterLng: 5.1,
 			Styles: []MapStyle{{ID: "basic", Name: "Basic <b>"}, {ID: "sat", Name: "Sat", External: true}},
 		},
 		"tiles.html": TileCacheContext{BaseContext: base, PageID: "tiles"},

@@ -206,6 +206,7 @@ func main() {
 	datasetsHandler := handlers.NewDatasetsHandler(datasetsController, renderEngine)
 	templatesHandler := handlers.NewTemplatesHandler(templatesController, staticMapHandler, multiStaticMapHandler)
 	tilesAdminHandler := handlers.NewTilesAdminHandler(datasetsController, stylesController, tileHandler)
+	tileJSONHandler := handlers.NewTileJSONHandler(stylesController, datasetsController.ActiveDatasetInfos, cfg.PublicURL)
 
 	// Initialize template renderer (uses embedded templates)
 	templateRenderer, err := views.NewTemplateRenderer()
@@ -242,9 +243,18 @@ func main() {
 	r.Use(custommw.Timeout(cfg.RequestTimeout))
 	r.Use(custommw.DebugRequestBody())
 
-	// Public routes
-	r.Get("/styles", stylesHandler.Get)
-	r.Get("/tile/{style}/{z}/{x}/{y}/{scale}/{format}", tileHandler.Get)
+	// Public routes. Tiles, TileJSON and the style list are read by
+	// browser map clients on other origins, so they carry CORS.
+	r.Group(func(r chi.Router) {
+		r.Use(custommw.CORS(custommw.ParseOrigins(cfg.CORSAllowedOrigins)))
+		noContent := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+		for _, pattern := range []string{"/styles", "/tile/{style}/{z}/{x}/{y}/{scale}/{format}", "/tile/{file}"} {
+			r.Options(pattern, noContent)
+		}
+		r.Get("/styles", stylesHandler.Get)
+		r.Get("/tile/{style}/{z}/{x}/{y}/{scale}/{format}", tileHandler.Get)
+		r.Get("/tile/{file}", tileJSONHandler.Get) // {style}.json
+	})
 
 	r.Get("/staticmap", staticMapHandler.Get)
 	r.Post("/staticmap", staticMapHandler.Post)
@@ -353,6 +363,7 @@ func main() {
 				r.Delete("/tiles/cache/{style}", tilesAdminHandler.CachePurge)
 				r.Get("/tiles/seed", tilesAdminHandler.SeedStatus)
 				r.Post("/tiles/seed", tilesAdminHandler.SeedStart)
+				r.Post("/tiles/seed/estimate", tilesAdminHandler.SeedEstimate)
 				r.Post("/tiles/seed/cancel", tilesAdminHandler.SeedCancel)
 
 				// Fonts

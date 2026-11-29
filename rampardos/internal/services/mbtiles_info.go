@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -129,18 +131,100 @@ func parseFloats(s string) []float64 {
 	return out
 }
 
+// infoCacheEntry is a dataset's metadata, valid while the file keeps
+// the size and modification time it had when it was read.
+type infoCacheEntry struct {
+	size    int64
+	modTime time.Time
+	info    MBTilesInfo
+}
+
+// mbtilesInfoCache keeps parsed metadata per file path. TileJSON reads
+// it on every request, and opening SQLite for that each time is waste.
+var mbtilesInfoCache sync.Map // path -> infoCacheEntry
+
 // GetDatasetInfo returns the metadata of one dataset in the list folder.
+// The result is a copy the caller may change.
 func (dc *DatasetsController) GetDatasetInfo(name string) (*MBTilesInfo, error) {
 	sanitized, err := SanitizeName(name)
 	if err != nil {
 		return nil, err
 	}
-	info, err := ReadMBTilesInfo(filepath.Join(dc.listFolder, sanitized+".mbtiles"))
+	path := filepath.Join(dc.listFolder, sanitized+".mbtiles")
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if v, ok := mbtilesInfoCache.Load(path); ok {
+		if e := v.(infoCacheEntry); e.size == st.Size() && e.modTime.Equal(st.ModTime()) {
+			info := e.info
+			return &info, nil
+		}
+	}
+	info, err := ReadMBTilesInfo(path)
 	if err != nil {
 		return nil, err
 	}
 	if info.Name == "" {
 		info.Name = sanitized
 	}
-	return info, nil
+	mbtilesInfoCache.Store(path, infoCacheEntry{size: st.Size(), modTime: st.ModTime(), info: *info})
+	cp := *info
+	return &cp, nil
+}
+
+// IsDatasetActive reports whether the renderer serves name: it is the
+// active dataset, or datasets are combined and name was not added
+// since. A combine of selected datasets is not recorded, so then every
+// dataset that predates it counts as active: callers use this to
+// limit work to where there is data, and over-counting only limits
+// less.
+func (dc *DatasetsController) IsDatasetActive(name string) bool {
+	dc.mu.RLock()
+	defer dc.mu.RUnlock()
+	if dc.isCombined {
+		return !dc.uncombined[name]
+	}
+	return dc.activeDataset != "" && name == dc.activeDataset
+}
+
+// ActiveDatasetInfos returns the metadata of every active dataset (see
+// IsDatasetActive). A dataset whose metadata cannot be read is
+// reported as an error, so callers don't take a partial answer for
+// the whole coverage.
+func (dc *DatasetsController) ActiveDatasetInfos() ([]*MBTilesInfo, error) {
+	names, err := dc.GetDatasets()
+	if err != nil {
+		return nil, err
+	}
+	var out []*MBTilesInfo
+	for _, n := range names {
+		if !dc.IsDatasetActive(n) {
+			continue
+		}
+		info, err := dc.GetDatasetInfo(n)
+		if err != nil {
+			return nil, fmt.Errorf("dataset %s: %w", n, err)
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// CoverageOf returns the bounds of each dataset, as west, south, east,
+// north. ok is false when the coverage is unknown: no datasets, or one
+// without usable bounds (missing, or crossing the antimeridian). Then
+// callers must not clip anything to it.
+func CoverageOf(infos []*MBTilesInfo) (rects [][4]float64, ok bool) {
+	if len(infos) == 0 {
+		return nil, false
+	}
+	for _, in := range infos {
+		b := in.Bounds
+		if len(b) != 4 || b[0] < -180 || b[2] > 180 || b[0] >= b[2] || b[1] < -90 || b[3] > 90 || b[1] >= b[3] {
+			return nil, false
+		}
+		rects = append(rects, [4]float64{b[0], b[1], b[2], b[3]})
+	}
+	return rects, true
 }

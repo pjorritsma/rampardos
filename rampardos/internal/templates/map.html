@@ -68,6 +68,7 @@
             <div class="card-header"><h2 class="card-title"><i class="fas fa-link"></i> Use this view</h2></div>
             <div class="card-body d-grid gap-2">
                 <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(tileTemplate(), 'Tile URL template')"><i class="fas fa-th fa-fw"></i> Copy tile URL template</button>
+                <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(tileJSONURL(), 'TileJSON URL')" title="For MapLibre, OpenLayers, QGIS and other clients that read TileJSON"><i class="fas fa-file-code fa-fw"></i> Copy TileJSON URL</button>
                 <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(staticMapURL(), 'Static map URL')"><i class="fas fa-image fa-fw"></i> Copy static map URL</button>
                 <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(leafletSnippet(), 'Leaflet snippet')"><i class="fas fa-code fa-fw"></i> Copy Leaflet snippet</button>
                 <a class="btn btn-outline-secondary text-start" id="openStatic" target="_blank" rel="noopener" href="#"><i class="fas fa-external-link-alt fa-fw"></i> Open static map</a>
@@ -90,6 +91,10 @@
                         <label class="form-label" for="seedMax">To zoom</label>
                         <input class="form-control" type="number" id="seedMax" min="1" max="22">
                     </div>
+                </div>
+                <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" id="seedClip" checked>
+                    <label class="form-check-label" for="seedClip" title="Skip tiles outside the active datasets' bounds: they would only show empty map">Only where the active dataset has data</label>
                 </div>
                 <div class="small text-body-secondary mb-3" id="seedEstimate">–</div>
                 <div id="seedIdle" class="d-grid gap-2">
@@ -115,9 +120,6 @@
 <script>
 (function () {
     var STYLES = {{.Styles}};
-    var MAX_SEED = {{.MaxSeedTiles}};
-    var MAX_SEED_EXTERNAL = {{.MaxExternalSeedTiles}};
-    function seedLimit() { return isExternal() ? MAX_SEED_EXTERNAL : MAX_SEED; }
     var params = new URLSearchParams(location.search);
     var stored = {};
     try { stored = JSON.parse(localStorage.getItem('mapView') || '{}'); } catch (e) {}
@@ -163,6 +165,7 @@
         if (gridLayer) gridLayer.bringToFront();
         document.getElementById('ts256').disabled = isExternal();
         if (isExternal()) document.getElementById('ts512').checked = true;
+        document.getElementById('seedClip').disabled = isExternal();
         save();
         updateLinks();
         updateEstimate();
@@ -255,6 +258,12 @@
         return { w: Math.min(1280, s.x), h: Math.min(1280, s.y) };
     }
     window.tileTemplate = function () { return location.origin + tileURL(); };
+    window.tileJSONURL = function () {
+        var q = [];
+        if (scale() !== 1) q.push('scale=' + scale());
+        if (!isExternal() && tileSize() === 256) q.push('tileSize=256');
+        return location.origin + '/tile/' + encodeURIComponent(currentStyle().id) + '.json' + (q.length ? '?' + q.join('&') : '');
+    };
     window.staticMapURL = function () {
         var c = map.getCenter(), s = viewSize();
         return location.origin + '/staticmap?style=' + encodeURIComponent(currentStyle().id) +
@@ -284,14 +293,6 @@
         var b = parseInt(document.getElementById('seedMax').value, 10);
         return { min: a, max: b };
     }
-    function countTiles(bounds, zMin, zMax) {
-        var total = 0;
-        for (var z = zMin; z <= zMax; z++) {
-            var nw = tileAt(bounds.getNorthWest(), z), se = tileAt(bounds.getSouthEast(), z);
-            total += (se.x - nw.x + 1) * (se.y - nw.y + 1);
-        }
-        return total;
-    }
     function seedRequest() {
         var r = seedRange(), b = map.getBounds(), off = zoomOffset();
         var west = Math.max(-180, b.getWest()), east = Math.min(180, b.getEast());
@@ -302,31 +303,57 @@
             maxZoom: Math.max(0, r.max + off),
             scale: scale(),
             tileSize: tileSize(),
-            format: 'png'
+            format: 'png',
+            clipToCoverage: !isExternal() && document.getElementById('seedClip').checked
         };
     }
+    // The server counts the tiles: only it knows the dataset coverage a
+    // job is clipped to. Debounced, and a late answer for an older view
+    // is dropped.
+    var estimate = null, estimateSeq = 0, estimateTimer = null;
     function updateEstimate() {
         var r = seedRange(), el = document.getElementById('seedEstimate'), btn = document.getElementById('seedStart');
-        if (isNaN(r.min) || isNaN(r.max) || r.min > r.max) { el.textContent = 'Choose a zoom range.'; btn.disabled = true; return; }
-        var req = seedRequest();
-        var b = L.latLngBounds([req.bounds[1], req.bounds[0]], [req.bounds[3], req.bounds[2]]);
-        var n = countTiles(b, req.minZoom, req.maxZoom);
-        var tooMany = n > seedLimit();
+        estimate = null;
+        btn.disabled = true;
+        clearTimeout(estimateTimer);
+        var seq = ++estimateSeq;
+        if (isNaN(r.min) || isNaN(r.max) || r.min > r.max) { el.textContent = 'Choose a zoom range.'; return; }
+        estimateTimer = setTimeout(function () {
+            var req = seedRequest();
+            $.ajax({ url: '/admin/api/tiles/seed/estimate', type: 'POST', contentType: 'application/json', data: JSON.stringify(req) })
+                .done(function (est) { if (seq === estimateSeq) renderEstimate(req, est); })
+                .fail(function (xhr) { if (seq === estimateSeq) el.textContent = xhrError(xhr); });
+        }, 250);
+    }
+    function renderEstimate(req, est) {
+        var el = document.getElementById('seedEstimate'), btn = document.getElementById('seedStart');
+        var n = est.total, tooMany = n > est.limit;
+        estimate = est;
         el.innerHTML = '';
         $(el).append($('<span>').addClass(tooMany ? 'text-danger fw-semibold' : 'fw-semibold').text(formatNumber(n) + ' tiles'))
-             .append(document.createTextNode(' · /tile zoom ' + req.minZoom + '–' + req.maxZoom + ' · ' + scale() + '× · ' + tileSize() + ' px'))
-             .append(tooMany ? $('<div>').text('Limit is ' + formatNumber(seedLimit()) + ' per job' + (isExternal() ? ' for an external style (downloaded from a third party)' : '') + ': zoom in or lower the max zoom.') : null)
-             .append(!tooMany && isExternal() ? $('<div class="text-warning">').text('External: tiles are downloaded one at a time from the upstream server.') : null);
+             .append(document.createTextNode(' · /tile zoom ' + req.minZoom + '–' + req.maxZoom + ' · ' + req.scale + '× · ' + req.tileSize + ' px'));
+        if (est.clipped && est.unclipped > n) {
+            $(el).append($('<div>').text(formatNumber(est.unclipped - n) + ' tiles outside the dataset skipped.'));
+        } else if (req.clipToCoverage && !est.clipped) {
+            $(el).append($('<div>').text('Dataset coverage is unknown: the whole view is seeded.'));
+        }
+        if (n === 0) {
+            $(el).append($('<div class="text-warning">').text('The view does not overlap the active dataset.'));
+        } else if (tooMany) {
+            $(el).append($('<div class="text-danger">').text('Limit is ' + formatNumber(est.limit) + ' per job' + (isExternal() ? ' for an external style (downloaded from a third party)' : '') + ': zoom in or lower the max zoom.'));
+        } else if (isExternal()) {
+            $(el).append($('<div class="text-warning">').text('External: tiles are downloaded one at a time from the upstream server.'));
+        }
         btn.disabled = tooMany || n === 0;
     }
     window.startSeed = function () {
+        if (!estimate) return;
         var req = seedRequest();
-        var b = L.latLngBounds([req.bounds[1], req.bounds[0]], [req.bounds[3], req.bounds[2]]);
-        var n = countTiles(b, req.minZoom, req.maxZoom);
         showConfirm({
             title: 'Pre-generate tiles',
-            message: (isExternal() ? 'Download ' : 'Render ') + formatNumber(n) + ' tiles of "' + currentStyle().name + '" (map zoom ' +
-                document.getElementById('seedMin').value + '–' + document.getElementById('seedMax').value + ') for the area in view? Tiles already cached are skipped.',
+            message: (isExternal() ? 'Download ' : 'Render ') + formatNumber(estimate.total) + ' tiles of "' + currentStyle().name + '" (map zoom ' +
+                document.getElementById('seedMin').value + '–' + document.getElementById('seedMax').value + ') for the area in view' +
+                (estimate.clipped ? ' where the dataset has data' : '') + '? Tiles already cached are skipped.',
             confirmLabel: 'Start',
             danger: false
         }, function () { submitSeed(req); });
@@ -398,6 +425,7 @@
     document.getElementById('showCoverage').addEventListener('change', toggleCoverage);
     document.getElementById('seedMin').addEventListener('input', updateEstimate);
     document.getElementById('seedMax').addEventListener('input', updateEstimate);
+    document.getElementById('seedClip').addEventListener('change', updateEstimate);
     map.on('moveend zoomend', function () { updateHud(); updateLinks(); updateEstimate(); save(); });
 
     rebuildTiles();

@@ -146,6 +146,8 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `RENDERER_TILE_CACHE_MB` | RAM budget for decompressed vector tiles shared by all renderer workers | `64` |
 | `RENDERER_AMBIENT_CACHE_MB` | Per-worker maplibre resource cache. Leave unset unless a local style pulls remote (non-mbtiles) sources | `0` while the tile store is active |
 | `EXPERIMENTAL_G_SAT` | Register a built-in Google Satellite external style | `true` |
+| `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
+| `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
 | `PPROF_ENABLED` | Mount `/debug/pprof` for live profiling | `false` |
 
 The image also sets `MALLOC_ARENA_MAX=64` and `GOMEMLIMIT=1GiB`. Fewer
@@ -214,6 +216,7 @@ Runtime dependencies (bundled inside the docker image):
 | --- | --- | --- |
 | GET | `/styles` | List available styles |
 | GET | `/tile/{style}/{z}/{x}/{y}/{scale}/{format}` | Get a tile |
+| GET | `/tile/{style}.json` | TileJSON for a style (`?scale=`, `?format=`, `?tileSize=256`) |
 | GET / POST | `/staticmap` | Generate a static map (query params or JSON body) |
 | GET / POST | `/staticmap/{template}` | Render a static map from a saved template |
 | GET | `/staticmap/pregenerated/{id}` | Serve a previously-pregenerated static map |
@@ -227,6 +230,12 @@ that). Clients that expect 256-px tiles — Leaflet, OpenLayers, etc. —
 either set `tileSize: 512, zoomOffset: -1`, or request
 `?tileSize=256` to get a 256×256 tile (512×512 at `scale=2`) with
 labels sized for a 256-px slot. `tileSize=256` is local styles only.
+
+Clients that read TileJSON (MapLibre GL, OpenLayers, QGIS) can point at
+`/tile/{style}.json` instead of building the URL: it carries the tile
+URL, `tileSize`, and for local styles the active datasets' bounds and
+attribution. Behind a reverse proxy that rewrites the host, set
+`PUBLIC_URL`.
 
 ### Admin dashboard
 

@@ -58,6 +58,10 @@ type Config struct {
 	// Experimental features
 	ExperimentalGSat bool // Enable Google Satellite external style
 
+	// Public API
+	CORSAllowedOrigins string // "*", comma-separated origins, or "off" (default: *): CORS on /tile, TileJSON and /styles
+	PublicURL          string // Base URL TileJSON puts in tile URLs, e.g. https://maps.example.com (default: derived from the request)
+
 	// Admin styles preview tile centre. Drives the /admin/styles
 	// preview thumbnails; choose a latitude/longitude representative
 	// of the operator's deployment region.
@@ -129,6 +133,9 @@ func Load() *Config {
 		CompositeImageCacheSize: getEnvInt("COMPOSITE_IMAGE_CACHE_SIZE", 1000),
 
 		ExperimentalGSat: getEnvBool("EXPERIMENTAL_G_SAT", true),
+
+		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "*"),
+		PublicURL:          strings.TrimSuffix(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
 
 		PreviewLatitude:  getEnvFloat("PREVIEW_LATITUDE", 52.5200),
 		PreviewLongitude: getEnvFloat("PREVIEW_LONGITUDE", 13.4050),

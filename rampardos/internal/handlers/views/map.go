@@ -30,13 +30,11 @@ type MapStyle struct {
 // MapContext is the template context for the map page.
 type MapContext struct {
 	BaseContext
-	PageID               string
-	PageName             string
-	Styles               []MapStyle
-	CenterLat            float64
-	CenterLng            float64
-	MaxSeedTiles         int
-	MaxExternalSeedTiles int
+	PageID    string
+	PageName  string
+	Styles    []MapStyle
+	CenterLat float64
+	CenterLng float64
 }
 
 // TileCacheContext is the template context for the tile cache page.
@@ -58,14 +56,12 @@ func (v *MapView) styles(r *http.Request) []MapStyle {
 // Render handles GET /admin/map
 func (v *MapView) Render(w http.ResponseWriter, r *http.Request) {
 	v.templates.Render(w, "map.html", MapContext{
-		BaseContext:          NewBaseContext(),
-		PageID:               "map",
-		PageName:             "Map",
-		Styles:               v.styles(r),
-		CenterLat:            v.centerLat,
-		CenterLng:            v.centerLng,
-		MaxSeedTiles:         services.MaxSeedTiles,
-		MaxExternalSeedTiles: services.MaxExternalSeedTiles,
+		BaseContext: NewBaseContext(),
+		PageID:      "map",
+		PageName:    "Map",
+		Styles:      v.styles(r),
+		CenterLat:   v.centerLat,
+		CenterLng:   v.centerLng,
 	})
 }
 
