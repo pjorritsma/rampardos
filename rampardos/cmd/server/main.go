@@ -124,7 +124,17 @@ func main() {
 	// SIGHUP goroutine drains) to avoid a race between the goroutine and Close.
 
 	// Canary render: ensures the pool is live before we bind HTTP port.
-	if len(localStyleIDs) > 0 {
+	// A fresh install has a style (setup.sh adds one) but no dataset
+	// yet, and the dataset is chosen in the admin UI: failing the
+	// canary then would keep that UI from ever coming up. os.Stat
+	// follows the symlink, so a link to a deleted dataset counts as
+	// missing too.
+	_, datasetErr := os.Stat(rendererCfg.MbtilesFile)
+	switch {
+	case len(localStyleIDs) > 0 && datasetErr != nil:
+		slog.Warn("No active dataset: skipping the renderer canary. Local styles fail to render until a dataset is activated in /admin/datasets",
+			"mbtiles", rendererCfg.MbtilesFile, "error", datasetErr)
+	case len(localStyleIDs) > 0:
 		canaryCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := renderEngine.Render(canaryCtx, renderer.Request{
