@@ -1,26 +1,59 @@
 {{template "base" .}}
 
 {{define "scripts"}}
+{{template "datatables"}}
 <script>
-    function showError(error) {
-        showToast('Download Error: ' + error, 'danger');
+    function showDownloadError(error) {
+        showToast('Download error: ' + error, 'danger');
     }
 
     function clearDownload(name) {
-        $.post('/admin/api/datasets/downloads/' + encodeURIComponent(name) + '/clear', function() {
-            location.reload();
-        });
+        $.post('/admin/api/datasets/downloads/' + encodeURIComponent(name) + '/clear')
+            .done(function() { location.reload(); })
+            .fail(function(xhr) { showToast('Clear failed: ' + xhrError(xhr), 'danger'); });
     }
 
     function cancelDownload(name) {
-        showConfirm('Cancel download and remove partial file for "' + name + '"?', function() {
+        showConfirm({
+            title: 'Cancel download',
+            message: 'Cancel the download of "' + name + '" and remove the partial file?',
+            confirmLabel: 'Cancel download'
+        }, function() {
             $.post('/admin/api/datasets/downloads/' + encodeURIComponent(name) + '/cancel')
-                .done(function() {
+                .done(function() { location.reload(); })
+                .fail(function(xhr) { showToast('Cancel failed: ' + xhrError(xhr), 'danger'); });
+        });
+    }
+
+    function deleteDataset(btn, name) {
+        showConfirm({
+            title: 'Delete dataset',
+            message: 'Delete dataset "' + name + '"? The file is removed from disk and the remaining datasets are recombined.',
+            confirmLabel: 'Delete'
+        }, function() {
+            setBusy(btn, true);
+            var protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            var ws = new WebSocket(protocol + '//' + window.location.host + '/admin/api/datasets/delete');
+            var done = false;
+            ws.onopen = function() { ws.send(name); };
+            ws.onmessage = function(event) {
+                if (event.data === 'deleted') {
+                    showToast('Deleted "' + name + '", recombining tiles…', 'info');
+                } else if (event.data === 'ok') {
+                    done = true;
                     location.reload();
-                })
-                .fail(function(xhr) {
-                    showToast('Cancel failed: ' + xhr.responseText, 'danger');
-                });
+                } else {
+                    done = true;
+                    showToast('Delete failed: ' + event.data, 'danger');
+                    setBusy(btn, false);
+                }
+            };
+            ws.onerror = function() {
+                if (done) return;
+                done = true;
+                showToast('Connection error while deleting "' + name + '"', 'danger');
+                setBusy(btn, false);
+            };
         });
     }
 
@@ -30,202 +63,241 @@
             selected.push($(this).data('name'));
         });
         if (selected.length < 2) {
-            showToast('Please select at least 2 datasets to combine', 'warning');
+            showToast('Select at least 2 datasets to combine', 'warning');
             return;
         }
-        $('#combine-btn').prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Combining...');
+        var btn = document.getElementById('combine-btn');
+        setBusy(btn, true, 'Combining…');
         $.ajax({
             url: '/admin/api/datasets/combine',
             type: 'POST',
             contentType: 'application/json',
             data: JSON.stringify({datasets: selected}),
-            success: function() {
-                location.reload();
-            },
+            success: function() { location.reload(); },
             error: function(xhr) {
-                showToast('Combine failed: ' + xhr.responseText, 'danger');
-                $('#combine-btn').prop('disabled', false).html('<i class="fas fa-layer-group"></i> Combine Selected');
+                showToast('Combine failed: ' + xhrError(xhr), 'danger');
+                setBusy(btn, false);
+                updateCombineButton();
             }
         });
     }
 
     function updateCombineButton() {
         var count = $('.dataset-checkbox:checked').length;
-        if (count >= 2) {
-            $('#combine-btn').prop('disabled', false).html('<i class="fas fa-layer-group"></i> Combine Selected (' + count + ')');
-        } else {
-            $('#combine-btn').prop('disabled', true).html('<i class="fas fa-layer-group"></i> Combine Selected');
-        }
+        var btn = $('#combine-btn');
+        btn.prop('disabled', count < 2);
+        btn.find('.count').text(count >= 2 ? ' (' + count + ')' : '');
     }
 
-    function toggleAllCheckboxes() {
-        var allChecked = $('.dataset-checkbox:not(:checked)').length === 0;
-        $('.dataset-checkbox').prop('checked', !allChecked);
+    function toggleAllCheckboxes(source) {
+        $('.dataset-checkbox').prop('checked', source.checked);
         updateCombineButton();
     }
 
-    function activateDataset(name) {
+    function activateDataset(btn, name) {
+        setBusy(btn, true);
         $.post('/admin/api/datasets/' + encodeURIComponent(name) + '/activate')
-            .done(function() {
-                location.reload();
-            })
+            .done(function() { location.reload(); })
             .fail(function(xhr) {
-                showToast('Activation failed: ' + xhr.responseText, 'danger');
+                showToast('Activation failed: ' + xhrError(xhr), 'danger');
+                setBusy(btn, false);
             });
     }
 
     function reloadTileserver() {
-        $('#reload-btn').prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Reloading...');
+        var btn = document.getElementById('reload-btn');
+        setBusy(btn, true, 'Reloading…');
         $.post('/admin/api/datasets/reload-tileserver')
-            .done(function() {
-                $('#reload-btn').prop('disabled', false).html('<i class="fas fa-sync"></i> Reload Styles');
-                showToast('Tileserver reloaded successfully', 'success');
+            .done(function() { showToast('Styles reloaded', 'success'); })
+            .fail(function(xhr) { showToast('Reload failed: ' + xhrError(xhr), 'danger'); })
+            .always(function() { setBusy(btn, false); });
+    }
+
+    // Dataset details from the mbtiles metadata.
+    function showDatasetInfo(name) {
+        var body = $('#infoBody').empty().append('<div class="text-body-secondary"><i class="fas fa-spinner fa-spin"></i> Reading metadata…</div>');
+        $('#infoTitle').text(name);
+        $('#infoMapLink').attr('href', '/admin/map?dataset=' + encodeURIComponent(name));
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('infoModal')).show();
+        $.getJSON('/admin/api/datasets/' + encodeURIComponent(name) + '/info')
+            .done(function(info) {
+                var dl = $('<dl class="meta-list">');
+                function row(label, value) {
+                    if (value === undefined || value === null || value === '') return;
+                    dl.append($('<dt>').text(label), $('<dd>').append(value));
+                }
+                function txt(v) { return $('<span>').text(v); }
+                var zoom = (info.minzoom !== undefined ? info.minzoom : '?') + ' – ' + (info.maxzoom !== undefined ? info.maxzoom : '?');
+                row('Name', info.name && txt(info.name));
+                row('File', txt(info.fileName + ' · ' + formatBytes(info.fileSize)));
+                row('Format', info.format && txt(info.format));
+                row('Type', info.type && txt(info.type));
+                row('Zoom', txt(zoom));
+                if (info.bounds) row('Bounds', $('<code>').text(info.bounds.map(function(v) { return v.toFixed(4); }).join(', ')));
+                if (info.center) row('Center', $('<code>').text(info.center.join(', ')));
+                row('Version', info.version && txt(info.version));
+                row('Description', info.description && txt(info.description));
+                // Attribution is HTML in the metadata; show it as text only.
+                if (info.attribution) row('Attribution', $('<span class="small">').text(new DOMParser().parseFromString(info.attribution, 'text/html').body.textContent));
+                if (info.vectorLayers && info.vectorLayers.length) {
+                    var chips = $('<div>');
+                    info.vectorLayers.forEach(function(l) { chips.append($('<span class="chip">').text(l)); });
+                    row('Layers (' + info.vectorLayers.length + ')', chips);
+                }
+                body.empty().append(dl);
             })
             .fail(function(xhr) {
-                $('#reload-btn').prop('disabled', false).html('<i class="fas fa-sync"></i> Reload Styles');
-                showToast('Reload failed: ' + xhr.responseText, 'danger');
+                body.empty().append($('<div class="alert alert-danger mb-0">').text('Could not read metadata: ' + xhrError(xhr)));
             });
+    }
+
+    // Built as DOM nodes rather than an HTML string: nothing from the
+    // server response is parsed as markup.
+    function renderProgress(cell, dl) {
+        cell.empty().append($('<span class="status status-info">')
+            .append('<i class="fas fa-spinner fa-spin"></i> ')
+            .append(document.createTextNode(Math.round(dl.progress) + '%')));
     }
 
     function refreshDownloads() {
         $.get('/admin/api/datasets/downloads', function(data) {
             var hasActive = false;
-            for (var name in data) {
+            var finished = false;
+            Object.keys(data).forEach(function(name) {
                 var dl = data[name];
-                var row = $('tr[data-name="' + name + '"]');
-                if (row.length) {
-                    var statusCell = row.find('.status-cell');
-                    if (dl.status === 'downloading' || dl.status === 'pending') {
-                        hasActive = true;
-                        var progress = Math.round(dl.progress);
-                        statusCell.html('<span class="badge bg-primary"><i class="fas fa-spinner fa-spin"></i> ' + progress + '%</span>');
-                    } else if (dl.status === 'error') {
-                        statusCell.html('<span class="badge bg-danger" style="cursor:pointer" onclick="showError(\'' + dl.error.replace(/'/g, "\\'") + '\')"><i class="fas fa-exclamation-triangle"></i> Error</span> <button class="btn btn-sm btn-outline-secondary" onclick="clearDownload(\'' + name + '\')"><i class="fas fa-times"></i></button>');
-                    } else if (dl.status === 'complete') {
-                        statusCell.html('<span class="badge bg-success"><i class="fas fa-check"></i> Complete</span>');
-                    }
-                }
+                var row = $('tr').filter(function() { return this.getAttribute('data-name') === name; });
+                if (!row.length) return;
+                var cell = row.find('.status-cell');
+                var wasActive = cell.data('active') === true;
+                var active = dl.status === 'downloading' || dl.status === 'pending';
+                if (active) hasActive = true;
+                if (wasActive && !active) finished = true;
+                cell.data('active', active);
+                // Finished rows are redrawn by the reload below, with
+                // the server's view of their state and actions.
+                if (active) renderProgress(cell, dl);
+            });
+            if (finished) {
+                // A finished download changes the row's actions: reload once.
+                location.reload();
+                return;
             }
-            // Refresh every 2 seconds if there are active downloads
-            if (hasActive) {
-                setTimeout(refreshDownloads, 2000);
-            }
+            if (hasActive) setTimeout(refreshDownloads, 2000);
         });
     }
 
-    $(document).ready(function() {
-        $('#table').DataTable({
-            ordering: true,
-            paging: true,
-            pageLength: 20,
-            drawCallback: function(settings) {
-                var wrapper = $(this).closest('.dt-container');
-                var singlePage = this.api().page.info().pages <= 1;
-                wrapper.find('.dt-paging').toggle(!singlePage);
-                wrapper.find('.dt-info').toggle(!singlePage);
-            },
-            dom: 'Bfrtip',
-            buttons: {
-                buttons: [{
-                    text: 'Add Dataset',
-                    className: 'btn-success',
-                    action: function () {
-                        window.location = '/admin/datasets/add'
-                    }
-                }],
-                dom: {
-                    button: {
-                        className: 'btn'
-                    }
-                }
-            }
+    $(function() {
+        initDataTable('#table', {
+            columnDefs: [{ orderable: false, targets: [0, 4] }],
+            order: [[1, 'asc']]
         });
-
-        // Start polling for download updates
+        $('.status-cell').each(function() {
+            $(this).data('active', $(this).data('initial-active') === true);
+        });
         refreshDownloads();
-    })
+    });
 </script>
 {{end}}
 
 {{define "content"}}
-<h1 align="center">Datasets</h1>
-<br>
-<div style="width:90%; margin-left: 5%; margin-right: 5%">
-    <table style="width:100%;" id="table" class="table table-striped table-bordered dt-responsive nowrap">
+<div class="page-header">
+    <div>
+        <h1>Datasets</h1>
+        <p class="page-subtitle">The mbtiles files local styles render from. Activate one, or combine several into one tile source.</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-outline-secondary" href="/admin/map"><i class="fas fa-map"></i> Coverage map</a>
+        <button id="reload-btn" class="btn btn-outline-secondary" onclick="reloadTileserver()" title="Rebuild the renderer pools against the current dataset">
+            <i class="fas fa-sync"></i> Reload styles
+        </button>
+        <a class="btn btn-primary" href="/admin/datasets/add"><i class="fas fa-plus"></i> Add dataset</a>
+    </div>
+</div>
+
+{{if .IsCombined}}
+<div class="alert alert-info d-flex gap-2 align-items-center" role="alert">
+    <i class="fas fa-layer-group"></i> Several datasets are combined. Activate one to use only that dataset.
+</div>
+{{end}}
+
+<div class="card table-card">
+    <table id="table" class="table table-hover w-100">
         <thead>
             <tr>
-                <th style="width: 40px"><input type="checkbox" onclick="toggleAllCheckboxes()" title="Select all"></th>
+                <th style="width: 44px"><input type="checkbox" class="form-check-input" onclick="toggleAllCheckboxes(this)" title="Select all" aria-label="Select all datasets"></th>
                 <th>Dataset</th>
-                <th style="width: 100px">Size</th>
+                <th class="num" style="width: 120px">Size</th>
                 <th style="width: 150px">Status</th>
-                <th style="width: 100px">Actions</th>
+                <th class="actions">Actions</th>
             </tr>
         </thead>
         <tbody>
             {{range .Datasets}}
             <tr data-name="{{.Name}}">
-                <td style="vertical-align:middle">
+                <td>
                     {{if eq .Status "complete"}}
-                    <input type="checkbox" class="dataset-checkbox" data-name="{{.Name}}" onchange="updateCombineButton()">
+                    <input type="checkbox" class="form-check-input dataset-checkbox" data-name="{{.Name}}" onchange="updateCombineButton()" aria-label="Select {{.Name}}">
                     {{end}}
                 </td>
-                <td style="vertical-align:middle">
-                    {{.Name}}
+                <td>
+                    {{if eq .Status "complete"}}
+                    <a href="#" class="fw-medium text-decoration-none" onclick="showDatasetInfo({{.Name}}); return false">{{.Name}}</a>
+                    {{else}}
+                    <span class="fw-medium">{{.Name}}</span>
+                    {{end}}
                 </td>
-                <td style="vertical-align:middle" class="text-end">
-                    {{if .Size}}{{.Size}}{{else}}-{{end}}
-                </td>
-                <td style="vertical-align:middle" class="status-cell">
+                <td class="num">{{if .Size}}{{.Size}}{{else}}<span class="text-body-tertiary">&mdash;</span>{{end}}</td>
+                <td class="status-cell" data-initial-active="{{if eq .Status "downloading"}}true{{else}}false{{end}}">
                     {{if eq .Status "downloading"}}
-                    <span class="badge bg-primary"><i class="fas fa-spinner fa-spin"></i> {{printf "%.0f" .Progress}}%</span>
+                    <span class="status status-info"><i class="fas fa-spinner fa-spin"></i> {{printf "%.0f" .Progress}}%</span>
                     {{else if eq .Status "error"}}
-                    <span class="badge bg-danger" style="cursor:pointer" onclick="showError('{{.Error}}')"><i class="fas fa-exclamation-triangle"></i> Error</span>
-                    <button class="btn btn-sm btn-outline-secondary" onclick="clearDownload('{{.Name}}')"><i class="fas fa-times"></i></button>
+                    <button type="button" class="status status-danger" title="{{.Error}}" onclick="showDownloadError({{.Error}})">Error</button>
                     {{else if .IsActive}}
-                    <span class="badge bg-success"><i class="fas fa-check-circle"></i> Active</span>
+                    <span class="status status-success">Active</span>
                     {{else if .Uncombined}}
-                    <span class="badge bg-warning text-dark"><i class="fas fa-clock"></i> Ready</span>
+                    <span class="status status-warning">Ready</span>
                     {{else}}
-                    <span class="badge bg-secondary"><i class="fas fa-circle"></i> Inactive</span>
+                    <span class="status">Inactive</span>
                     {{end}}
                 </td>
-                <td style="vertical-align:middle">
+                <td class="actions">
                     {{if eq .Status "downloading"}}
-                    <button class="btn btn-danger btn-sm" onclick="cancelDownload('{{.Name}}')" title="Cancel download"><i class="fas fa-stop"></i></button>
+                    <button class="btn btn-sm btn-danger-soft" onclick="cancelDownload({{.Name}})"><i class="fas fa-stop"></i> Cancel</button>
                     {{else if eq .Status "error"}}
-                    <button class="btn btn-secondary btn-sm" onclick="clearDownload('{{.Name}}')" title="Clear error"><i class="fas fa-times"></i></button>
+                    <button class="btn btn-sm btn-ghost" onclick="clearDownload({{.Name}})"><i class="fas fa-times"></i> Clear</button>
                     {{else}}
-                    <div class="btn-group btn-group-sm">
-                        {{if not .IsActive}}
-                        <button class="btn btn-success" onclick="activateDataset('{{.Name}}')" title="Set as active dataset"><i class="fas fa-check"></i></button>
-                        {{end}}
-                        <a role="button" class="btn btn-danger" href="/admin/datasets/delete/{{.Name}}" title="Delete"><i class="fas fa-trash"></i></a>
-                    </div>
+                    <button class="btn btn-sm btn-ghost" onclick="showDatasetInfo({{.Name}})" title="Details" aria-label="Details"><i class="fas fa-info-circle"></i></button>
+                    {{if not .IsActive}}
+                    <button class="btn btn-sm btn-outline-secondary" onclick="activateDataset(this, {{.Name}})" title="Use only this dataset"><i class="fas fa-check"></i> Activate</button>
+                    {{end}}
+                    <button class="btn btn-sm btn-danger-soft" onclick="deleteDataset(this, {{.Name}})" title="Delete dataset" aria-label="Delete"><i class="fas fa-trash"></i></button>
                     {{end}}
                 </td>
             </tr>
             {{end}}
         </tbody>
     </table>
+    <div class="card-footer d-flex flex-wrap align-items-center justify-content-between gap-2 py-3 px-3" style="background: var(--app-surface-2)">
+        <span class="text-body-secondary small"><i class="fas fa-layer-group"></i> Select two or more datasets to combine them into one tile source.</span>
+        <button id="combine-btn" class="btn btn-sm btn-primary" onclick="combineSelected()" disabled>
+            <i class="fas fa-layer-group"></i> Combine selected<span class="count"></span>
+        </button>
+    </div>
+</div>
 
-    <div class="alert alert-secondary mt-4" role="alert">
-        <div class="d-flex justify-content-between align-items-center">
-            <span><i class="fas fa-layer-group"></i> Select datasets to combine, or click <i class="fas fa-check"></i> to activate a single one:</span>
-            <div>
-                <button id="reload-btn" class="btn btn-info me-2" onclick="reloadTileserver()">
-                    <i class="fas fa-sync"></i> Reload Styles
-                </button>
-                <button id="combine-btn" class="btn btn-warning" onclick="combineSelected()" disabled>
-                    <i class="fas fa-layer-group"></i> Combine Selected
-                </button>
+<div class="modal fade" id="infoModal" tabindex="-1" aria-labelledby="infoTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="infoTitle">Dataset</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body" id="infoBody"></div>
+            <div class="modal-footer">
+                <a class="btn btn-outline-secondary" id="infoMapLink" href="/admin/map"><i class="fas fa-map"></i> Show on map</a>
+                <button type="button" class="btn btn-primary" data-bs-dismiss="modal">Close</button>
             </div>
         </div>
     </div>
-    {{if .IsCombined}}
-    <div class="alert alert-info mt-4" role="alert">
-        <i class="fas fa-layer-group"></i> Multiple datasets are combined. Click <i class="fas fa-check"></i> on any dataset to switch to using only that one.
-    </div>
-    {{end}}
-
 </div>
 {{end}}

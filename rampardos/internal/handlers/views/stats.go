@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/lenisko/rampardos/internal/models"
 	"github.com/lenisko/rampardos/internal/services"
 	"github.com/lenisko/rampardos/internal/version"
 )
@@ -38,6 +39,28 @@ type StatsContext struct {
 	Memory             MemoryDisplay
 	Uptime             string
 	GitCommit          string
+	KPIs               StatsKPIs
+}
+
+// StatsKPIs are the headline numbers at the top of the stats page.
+type StatsKPIs struct {
+	Tiles       uint64
+	TilesHit    string
+	StaticMaps  uint64
+	StaticHit   string
+	Markers     uint64
+	MarkersHit  string
+	ErrorsTotal uint64
+}
+
+// sumRatios totals a hit-ratio table into one count and percentage.
+func sumRatios(rows []CacheStatDisplay) (uint64, string) {
+	var r models.HitRatio
+	for _, row := range rows {
+		r.Cached += row.Cached
+		r.Total += row.Total
+	}
+	return r.Total, r.PercentageString()
 }
 
 // CacheSizeDisplay represents cache size for display
@@ -184,6 +207,16 @@ func (v *StatsView) Render(w http.ResponseWriter, r *http.Request) {
 		Generic:    buildErrorCategoryDisplay("Generic", errorData.Generic),
 	}
 
+	var kpis StatsKPIs
+	kpis.Tiles, kpis.TilesHit = sumRatios(tileRatios)
+	kpis.StaticMaps, kpis.StaticHit = sumRatios(staticMapRatios)
+	kpis.Markers, kpis.MarkersHit = sumRatios(markerRatios)
+	for _, cat := range []ErrorCategoryDisplay{errorsByCategory.HTTP, errorsByCategory.Template, errorsByCategory.Validation, errorsByCategory.Generic} {
+		for _, e := range cat.Errors {
+			kpis.ErrorsTotal += e.Count
+		}
+	}
+
 	ctx := StatsContext{
 		BaseContext:        NewBaseContext(),
 		PageID:             "stats",
@@ -197,6 +230,7 @@ func (v *StatsView) Render(w http.ResponseWriter, r *http.Request) {
 		Memory:             memory,
 		Uptime:             uptime,
 		GitCommit:          version.ShortCommit(),
+		KPIs:               kpis,
 	}
 
 	v.templates.Render(w, "stats.html", ctx)

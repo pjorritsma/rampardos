@@ -195,6 +195,7 @@ func main() {
 	fontsHandler := handlers.NewFontsHandler(fontsController)
 	datasetsHandler := handlers.NewDatasetsHandler(datasetsController, renderEngine)
 	templatesHandler := handlers.NewTemplatesHandler(templatesController, staticMapHandler, multiStaticMapHandler)
+	tilesAdminHandler := handlers.NewTilesAdminHandler(datasetsController, stylesController, tileHandler)
 
 	// Initialize template renderer (uses embedded templates)
 	templateRenderer, err := views.NewTemplateRenderer()
@@ -210,9 +211,10 @@ func main() {
 	statsView := views.NewStatsView(statsController, templateRenderer)
 	datasetsView := views.NewDatasetsView(datasetsController, openFreeMapService, datasetsHandler.GetDownloadManager(), templateRenderer)
 	fontsView := views.NewFontsView(fontsController, templateRenderer)
-	stylesView := views.NewStylesView(stylesController, templateRenderer, cfg.PreviewLatitude, cfg.PreviewLongitude)
+	stylesView := views.NewStylesView(stylesController, templateRenderer, cfg.PreviewLatitude, cfg.PreviewLongitude, handlers.ContentVersion)
 	templatesView := views.NewTemplatesView(templatesController, templateRenderer)
 	convertView := views.NewConvertView(templateRenderer)
+	mapView := views.NewMapView(stylesController, templateRenderer, cfg.PreviewLatitude, cfg.PreviewLongitude)
 
 	// Initialize settings handler
 	settingsHandler := handlers.NewSettingsHandler()
@@ -273,76 +275,106 @@ func main() {
 		})
 	}
 
-	// Admin routes (protected by Basic Auth)
+	// Admin routes: login form with a session cookie, or Basic auth for
+	// scripts. CrossOriginProtection rejects cross-site POST/PUT/DELETE,
+	// which a browser holding the session (or cached Basic credentials)
+	// would otherwise send for any page that asked it to.
+	adminAuth := custommw.NewAdminAuth(custommw.AdminAuthConfig{
+		Username:    cfg.AdminUsername,
+		Password:    cfg.AdminPassword,
+		SessionTTL:  cfg.AdminSessionTTL,
+		RenderLogin: views.LoginRenderer(templateRenderer),
+	})
+	views.SetAdminUsername(cfg.AdminUsername)
+	crossOrigin := http.NewCrossOriginProtection()
 	r.Route("/admin", func(r chi.Router) {
-		r.Use(custommw.AdminAuth())
+		r.Use(crossOrigin.Handler)
 
-		// Admin views
-		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
-			http.Redirect(w, req, "/admin/stats", http.StatusFound)
-		})
-		r.Get("/stats", statsView.Render)
+		r.Get("/login", adminAuth.LoginPage)
+		r.Post("/login", adminAuth.Login)
+		r.Post("/logout", adminAuth.Logout)
 
-		r.Get("/datasets", datasetsView.Render)
-		r.Get("/datasets/add", datasetsView.RenderAdd)
-		r.Get("/datasets/delete/{name}", datasetsView.RenderDelete)
+		r.Group(func(r chi.Router) {
+			r.Use(adminAuth.Middleware)
 
-		r.Get("/fonts", fontsView.Render)
-		r.Get("/fonts/add", fontsView.RenderAdd)
+			// Admin views
+			r.Get("/", func(w http.ResponseWriter, req *http.Request) {
+				http.Redirect(w, req, "/admin/stats", http.StatusFound)
+			})
+			r.Get("/stats", statsView.Render)
 
-		r.Get("/styles", stylesView.Render)
-		r.Get("/styles/external/add", stylesView.RenderAddExternal)
-		r.Get("/styles/local/add", stylesView.RenderAddLocal)
-		r.Get("/styles/local/delete/{id}", stylesView.RenderDeleteLocal)
+			r.Get("/datasets", datasetsView.Render)
+			r.Get("/datasets/add", datasetsView.RenderAdd)
 
-		r.Get("/templates", templatesView.Render)
-		r.Get("/templates/add", templatesView.RenderAdd)
-		r.Get("/templates/edit/{name}", templatesView.RenderEdit)
+			r.Get("/fonts", fontsView.Render)
+			r.Get("/fonts/add", fontsView.RenderAdd)
 
-		r.Get("/convert", convertView.Render)
+			r.Get("/styles", stylesView.Render)
+			r.Get("/styles/external/add", stylesView.RenderAddExternal)
+			r.Get("/styles/local/add", stylesView.RenderAddLocal)
 
-		// Admin API
-		r.Route("/api", func(r chi.Router) {
-			// Datasets
-			r.Get("/datasets/add", datasetsHandler.Download)  // WebSocket
-			r.Get("/datasets/delete", datasetsHandler.Delete) // WebSocket
-			r.Post("/datasets/add", datasetsHandler.Add)
-			r.Get("/datasets/downloads", datasetsHandler.GetDownloadStatus)
-			r.Post("/datasets/downloads/{name}/clear", datasetsHandler.ClearDownload)
-			r.Post("/datasets/downloads/{name}/cancel", datasetsHandler.CancelDownload)
-			r.Post("/datasets/combine", datasetsHandler.Combine)
-			r.Post("/datasets/{name}/activate", datasetsHandler.SetActive)
-			r.Post("/datasets/reload-tileserver", datasetsHandler.ReloadTileserver)
+			r.Get("/templates", templatesView.Render)
+			r.Get("/templates/add", templatesView.RenderAdd)
+			r.Get("/templates/edit/{name}", templatesView.RenderEdit)
 
-			// Fonts
-			r.Post("/fonts/add", fontsHandler.Add)
-			r.Delete("/fonts/delete/{name}", fontsHandler.Delete)
-			r.Get("/fonts/file/{name}", fontsHandler.GetFile)
+			r.Get("/convert", convertView.Render)
 
-			// Styles
-			r.Post("/styles/external/add", stylesHandler.AddExternal)
-			r.Delete("/styles/external/{id}", stylesHandler.DeleteExternal)
-			r.Post("/styles/local/add", stylesHandler.AddLocal)
-			r.Delete("/styles/local/{id}", stylesHandler.DeleteLocal)
+			r.Get("/map", mapView.Render)
+			r.Get("/tiles", mapView.RenderTileCache)
 
-			// Templates
-			r.Post("/templates/preview", templatesHandler.Preview)
-			r.Post("/templates/save", templatesHandler.Save)
-			r.Post("/templates/testdata", templatesHandler.SaveTestData)
-			r.Delete("/templates/delete/{name}", templatesHandler.Delete)
-			r.Get("/templates/versions/{name}", templatesHandler.GetVersions)
-			r.Get("/templates/version/{name}/{timestamp}", templatesHandler.GetVersionContent)
+			// Admin API
+			r.Route("/api", func(r chi.Router) {
+				// Datasets
+				r.Get("/datasets/add", datasetsHandler.Download)  // WebSocket
+				r.Get("/datasets/delete", datasetsHandler.Delete) // WebSocket
+				r.Post("/datasets/add", datasetsHandler.Add)
+				r.Get("/datasets/downloads", datasetsHandler.GetDownloadStatus)
+				r.Post("/datasets/downloads/{name}/clear", datasetsHandler.ClearDownload)
+				r.Post("/datasets/downloads/{name}/cancel", datasetsHandler.CancelDownload)
+				r.Post("/datasets/combine", datasetsHandler.Combine)
+				r.Post("/datasets/{name}/activate", datasetsHandler.SetActive)
+				r.Post("/datasets/reload-tileserver", datasetsHandler.ReloadTileserver)
 
-			// Convert
-			r.Post("/convert/leaf-to-jet", convertHandler.LeafToJet)
+				// Dataset details, tile cache per style, tile seeding
+				r.Get("/datasets/info", tilesAdminHandler.DatasetInfos)
+				r.Get("/datasets/{name}/info", tilesAdminHandler.DatasetInfo)
+				r.Get("/tiles/cache", tilesAdminHandler.CacheStatus)
+				r.Post("/tiles/cache/scan", tilesAdminHandler.CacheScan)
+				r.Delete("/tiles/cache/{style}", tilesAdminHandler.CachePurge)
+				r.Get("/tiles/seed", tilesAdminHandler.SeedStatus)
+				r.Post("/tiles/seed", tilesAdminHandler.SeedStart)
+				r.Post("/tiles/seed/cancel", tilesAdminHandler.SeedCancel)
 
-			// Settings
-			r.Get("/settings/debug", settingsHandler.GetDebugStatus)
-			r.Post("/settings/debug/toggle", settingsHandler.ToggleDebug)
+				// Fonts
+				r.Post("/fonts/add", fontsHandler.Add)
+				r.Delete("/fonts/delete/{name}", fontsHandler.Delete)
+				r.Get("/fonts/file/{name}", fontsHandler.GetFile)
 
-			// Cache management
-			r.Get("/cache/delay/{folder}", settingsHandler.GetCacheDelay)
-			r.Post("/cache/drop/{folder}", settingsHandler.DropCache)
+				// Styles
+				r.Post("/styles/external/add", stylesHandler.AddExternal)
+				r.Delete("/styles/external/{id}", stylesHandler.DeleteExternal)
+				r.Post("/styles/local/add", stylesHandler.AddLocal)
+				r.Delete("/styles/local/{id}", stylesHandler.DeleteLocal)
+
+				// Templates
+				r.Post("/templates/preview", templatesHandler.Preview)
+				r.Post("/templates/save", templatesHandler.Save)
+				r.Post("/templates/testdata", templatesHandler.SaveTestData)
+				r.Delete("/templates/delete/{name}", templatesHandler.Delete)
+				r.Get("/templates/versions/{name}", templatesHandler.GetVersions)
+				r.Get("/templates/version/{name}/{timestamp}", templatesHandler.GetVersionContent)
+
+				// Convert
+				r.Post("/convert/leaf-to-jet", convertHandler.LeafToJet)
+
+				// Settings
+				r.Get("/settings/debug", settingsHandler.GetDebugStatus)
+				r.Post("/settings/debug/toggle", settingsHandler.ToggleDebug)
+
+				// Cache management
+				r.Get("/cache/delay/{folder}", settingsHandler.GetCacheDelay)
+				r.Post("/cache/drop/{folder}", settingsHandler.DropCache)
+			})
 		})
 	})
 

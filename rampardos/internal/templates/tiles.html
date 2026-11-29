@@ -1,0 +1,152 @@
+{{template "base" .}}
+
+{{define "content"}}
+<div class="page-header">
+    <div>
+        <h1>Tile cache</h1>
+        <p class="page-subtitle">Rendered and downloaded tiles on disk (<code>Cache/Tile</code>), per style. Purge one style after changing it, instead of dropping the whole cache.</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-outline-secondary" href="/admin/map"><i class="fas fa-seedling"></i> Pre-generate on map</a>
+        <button class="btn btn-primary" id="scanBtn" onclick="startScan()"><i class="fas fa-search"></i> Scan cache</button>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-6 col-lg-3">
+        <div class="card kpi">
+            <div class="kpi-label"><span class="kpi-icon"><i class="fas fa-file-image"></i></span> Cached tiles</div>
+            <div class="kpi-value" id="kpiFiles">–</div>
+            <div class="kpi-sub" id="kpiScanned">not scanned yet</div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card kpi">
+            <div class="kpi-label"><span class="kpi-icon info"><i class="fas fa-hdd"></i></span> Disk use</div>
+            <div class="kpi-value" id="kpiBytes">–</div>
+            <div class="kpi-sub" id="kpiStyles">&nbsp;</div>
+        </div>
+    </div>
+    <div class="col-12 col-lg-6">
+        <div class="card kpi">
+            <div class="kpi-label"><span class="kpi-icon success"><i class="fas fa-seedling"></i></span> Pre-generation</div>
+            <div id="seedSummary" class="mt-2 text-body-secondary">No job has run since the last restart.</div>
+            <div class="progress mt-2 d-none" id="seedProgressWrap"><div class="progress-bar" id="seedProgress" style="width:0%"></div></div>
+        </div>
+    </div>
+</div>
+
+<div class="card table-card">
+    <div class="card-header">
+        <h2 class="card-title"><i class="fas fa-layer-group"></i> Per style</h2>
+        <span class="card-hint" id="scanState"></span>
+    </div>
+    <table class="table table-hover">
+        <thead>
+            <tr>
+                <th>Style</th>
+                <th class="num">Tiles</th>
+                <th class="num">Size</th>
+                <th style="width: 30%">Share</th>
+                <th class="actions"></th>
+            </tr>
+        </thead>
+        <tbody id="styleRows">
+            <tr><td colspan="5"><div class="empty-state"><i class="fas fa-search"></i>Scan the cache to see how much each style uses. Large caches take a while.</div></td></tr>
+        </tbody>
+    </table>
+</div>
+
+<script>
+(function () {
+    var watcher = null;
+
+    function render(st) {
+        $('#scanBtn').prop('disabled', st.running);
+        var state = $('#scanState').empty();
+        if (st.running) {
+            var task = st.task.indexOf('purge:') === 0 ? 'Purging ' + st.task.slice(6) : 'Scanning';
+            state.append('<i class="fas fa-spinner fa-spin"></i> ').append(document.createTextNode(task + ' · ' + formatNumber(st.progress) + ' files checked'));
+        } else if (st.error) {
+            state.append($('<span class="text-danger">').text(st.error));
+        } else if (st.lastPurge) {
+            state.text('Purged ' + formatNumber(st.lastPurge.files) + ' tiles (' + formatBytes(st.lastPurge.bytes) + ') of ' + st.lastPurge.style + ' ' + timeAgo(st.lastPurge.finished));
+        }
+
+        if (!st.scannedAt) return;
+        $('#kpiFiles').text(formatNumber(st.totalFiles));
+        $('#kpiBytes').text(formatBytes(st.totalBytes));
+        $('#kpiScanned').text('scanned ' + timeAgo(st.scannedAt));
+        var withTiles = st.styles.filter(function (s) { return s.files > 0; }).length;
+        $('#kpiStyles').text(withTiles + (withTiles === 1 ? ' style' : ' styles') + ' with tiles');
+
+        var rows = $('#styleRows').empty();
+        if (!st.styles.length) {
+            rows.append('<tr><td colspan="5"><div class="empty-state"><i class="fas fa-inbox"></i>The tile cache is empty</div></td></tr>');
+            return;
+        }
+        st.styles.forEach(function (s) {
+            var share = st.totalBytes ? s.bytes / st.totalBytes * 100 : 0;
+            var name = $('<td>');
+            if (s.known) name.append($('<code>').text(s.style));
+            else name.append($('<span class="text-body-secondary">').text('Unknown style')).append(' ').append($('<span class="status status-warning no-dot">').text('orphaned').attr('title', 'Tiles of a style that is no longer installed'));
+            var bar = $('<span class="hit-bar w-100">').append(
+                $('<span class="track flex-grow-1">').append($('<span class="fill">').css({ width: share.toFixed(1) + '%', background: 'var(--app-accent)' })),
+                $('<span class="small text-body-secondary" style="width:3.2em;text-align:right">').text(share.toFixed(share < 10 ? 1 : 0) + '%'));
+            var btn = $('<button class="btn btn-sm btn-danger-soft">').html('<i class="fas fa-trash"></i> Purge')
+                .prop('disabled', st.running || !s.files)
+                .on('click', function () { purge(s); });
+            rows.append($('<tr>').append(
+                name,
+                $('<td class="num">').text(formatNumber(s.files)),
+                $('<td class="num">').text(formatBytes(s.bytes)),
+                $('<td>').append(bar),
+                $('<td class="actions">').append(btn)));
+        });
+    }
+
+    function watch() {
+        if (watcher) watcher.stop();
+        watcher = poll('/admin/api/tiles/cache', render, 1000, function (st) { return st.running; });
+    }
+
+    window.startScan = function () {
+        $.post('/admin/api/tiles/cache/scan')
+            .done(watch)
+            .fail(function (xhr) { showToast(xhrError(xhr), 'warning'); });
+    };
+
+    function purge(s) {
+        var label = s.known ? '"' + s.style + '"' : 'all orphaned tiles';
+        showConfirm({
+            title: 'Purge tile cache',
+            message: 'Delete ' + formatNumber(s.files) + ' cached tiles (' + formatBytes(s.bytes) + ') of ' + label + '? They are rendered again on the next request.',
+            confirmLabel: 'Purge'
+        }, function () {
+            $.ajax({ url: '/admin/api/tiles/cache/' + encodeURIComponent(s.style), type: 'DELETE' })
+                .done(watch)
+                .fail(function (xhr) { showToast('Purge failed: ' + xhrError(xhr), 'danger'); });
+        });
+    }
+
+    function renderSeed(st) {
+        var el = $('#seedSummary').empty();
+        if (!st.startedAt) return;
+        var r = st.request || {};
+        var what = r.style + ' · z' + r.minZoom + '–' + r.maxZoom + ' · ' + formatNumber(st.total) + ' tiles';
+        $('#seedProgressWrap').toggleClass('d-none', !st.running);
+        if (st.running) {
+            var pct = st.total ? Math.floor(st.done / st.total * 100) : 0;
+            $('#seedProgress').css('width', pct + '%');
+            el.append($('<span class="status status-info me-2">').text('Running ' + pct + '%')).append(document.createTextNode(what));
+        } else {
+            el.append($('<span class="status me-2">').addClass(st.failed ? 'status-warning' : (st.cancelled ? '' : 'status-success')).text(st.cancelled ? 'Cancelled' : 'Done'))
+              .append(document.createTextNode(what + ' · ' + formatNumber(st.generated) + ' new' + (st.failed ? ', ' + formatNumber(st.failed) + ' failed' : '') + ' · ' + timeAgo(st.finishedAt)));
+        }
+    }
+
+    watch();
+    poll('/admin/api/tiles/seed', renderSeed, 2000, function (st) { return st.running; });
+})();
+</script>
+{{end}}

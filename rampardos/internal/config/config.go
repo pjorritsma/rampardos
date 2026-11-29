@@ -64,6 +64,12 @@ type Config struct {
 	PreviewLatitude  float64
 	PreviewLongitude float64
 
+	// Admin dashboard login. Both credentials empty disables the
+	// dashboard. Sessions live in memory, so a restart logs everyone out.
+	AdminUsername   string
+	AdminPassword   string
+	AdminSessionTTL time.Duration
+
 	// Diagnostics
 	PprofEnabled bool // Mount net/http/pprof under /debug/pprof. Off by default — endpoints expose profiling data and pprof.Profile holds a goroutine for 30s per call.
 
@@ -126,6 +132,10 @@ func Load() *Config {
 
 		PreviewLatitude:  getEnvFloat("PREVIEW_LATITUDE", 52.5200),
 		PreviewLongitude: getEnvFloat("PREVIEW_LONGITUDE", 13.4050),
+
+		AdminUsername:   strings.TrimSpace(os.Getenv("ADMIN_USERNAME")),
+		AdminPassword:   strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
+		AdminSessionTTL: getEnvDuration("ADMIN_SESSION_TTL", 12*time.Hour),
 
 		PprofEnabled: getEnvBool("PPROF_ENABLED", false),
 

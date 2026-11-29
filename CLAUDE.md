@@ -281,3 +281,34 @@ visible in the code.
   current: a stale build overwrote the new dataset's TileJSON.
 - `TileStore.Close` is terminal: `Close` does not take `reloadMu`, so a
   reload can `Reopen` after it, and must not revive the store.
+
+## Admin auth
+
+- `/admin` is wrapped in `http.CrossOriginProtection`, and that is the
+  only CSRF defence: there are no tokens. Keep every state-changing
+  admin route a POST/PUT/DELETE (a GET is never checked), and keep new
+  admin routes inside that `Route`.
+- Basic auth stays accepted for scripts, but a failed or missing login
+  never sends `WWW-Authenticate`: the browser would then show its own
+  dialog and cache those credentials, which is what made the old
+  dashboard CSRF-able and impossible to log out of.
+- Sessions are in memory (`sessionStore`), so logout really revokes and
+  a restart signs everyone out. Form and Basic logins share one
+  per-IP failure limit, keyed on RealIP's address.
+
+## Tile admin (map, tile cache, seeding)
+
+- The tile cache page attributes `Cache/Tile` files to a style by
+  matching **installed style IDs** (longest first) plus a well-formed
+  `z-x-y-scale[-size].format` suffix: IDs may contain `-`, so splitting
+  the name is ambiguous. Files no installed style owns are "unknown";
+  purging those is refused when no styles are known, or a failed style
+  lookup would empty the whole cache. A purge also drops the style's
+  entries from `GlobalTileImageCache`, or stitching keeps serving them.
+- Seeding goes through `TileHandler.GenerateTile`, so seeded tiles land
+  under the same name `/tile` serves. Zooms in a seed request are
+  `/tile` zooms; the map converts from its 256-px zoom (512 tiles are
+  one zoom lower, Leaflet `zoomOffset: -1`).
+- External styles download from a third party: a seed for one is capped
+  at `MaxExternalSeedTiles` and runs with concurrency 1. A careless
+  whole-country seed of Google Satellite earned 404s within seconds.

@@ -45,6 +45,7 @@
 {{end}}
 
 {{define "scripts"}}
+{{template "ace"}}
 <script>
     var requestId = 0
     var testDataEditor
@@ -363,10 +364,17 @@
 
 {{define "content"}}
 <textarea id="server-test-data" style="display:none">{{.TestData}}</textarea>
-<h1 align="center">{{.PageName}}</h1>
-<br>
-<div style="width:90%; margin-left: 5%; margin-right: 5%">
-    <div class="container-fluid">
+<div>
+    <div class="page-header">
+        <div>
+            <h1>{{.PageName}}</h1>
+            <p class="page-subtitle">Jet template on the left, test data and a live preview on the right.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-outline-secondary" href="/admin/templates"><i class="fas fa-arrow-left"></i> Templates</a>
+        </div>
+    </div>
+    <div>
         <form onsubmit="return saveTemplate()">
             <!-- Desktop Layout -->
             <div class="row desktop-layout">

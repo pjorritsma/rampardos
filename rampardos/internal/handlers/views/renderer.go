@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/lenisko/rampardos/internal/services"
@@ -26,6 +27,13 @@ func NewTemplateRenderer() (*TemplateRenderer, error) {
 			return a == b
 		},
 		"upper": strings.ToUpper,
+		"num":   formatCount,
+		"initial": func(s string) string {
+			for _, r := range s {
+				return strings.ToUpper(string(r))
+			}
+			return "?"
+		},
 	}
 
 	r := &TemplateRenderer{
@@ -75,9 +83,22 @@ func NewTemplateRenderer() (*TemplateRenderer, error) {
 	return r, nil
 }
 
+// adminUsername is shown in the sidebar's account menu.
+var adminUsername = "admin"
+
+// SetAdminUsername sets the name the account menu shows.
+func SetAdminUsername(name string) {
+	if name != "" {
+		adminUsername = name
+	}
+}
+
 // BaseContext contains common fields for all page contexts
 type BaseContext struct {
 	DebugEnabled bool
+	AdminUser    string
+	// HideNav renders the page without the navigation bar (login page).
+	HideNav bool
 }
 
 // NewBaseContext creates a BaseContext with current runtime settings
@@ -86,11 +107,16 @@ func NewBaseContext() BaseContext {
 	if services.GlobalRuntimeSettings != nil {
 		debugEnabled = services.GlobalRuntimeSettings.IsDebugEnabled()
 	}
-	return BaseContext{DebugEnabled: debugEnabled}
+	return BaseContext{DebugEnabled: debugEnabled, AdminUser: adminUsername}
 }
 
 // Render renders a template with the given context
 func (r *TemplateRenderer) Render(w http.ResponseWriter, name string, data any) {
+	r.RenderStatus(w, name, http.StatusOK, data)
+}
+
+// RenderStatus renders a template with the given context and status code.
+func (r *TemplateRenderer) RenderStatus(w http.ResponseWriter, name string, status int, data any) {
 	tmpl, ok := r.templates[name]
 	if !ok {
 		slog.Error("Template not found", "name", name)
@@ -105,6 +131,15 @@ func (r *TemplateRenderer) Render(w http.ResponseWriter, name string, data any) 
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	_, _ = buf.WriteTo(w)
+}
+
+// formatCount groups thousands for display: 1234567 -> "1,234,567".
+func formatCount(n uint64) string {
+	s := strconv.FormatUint(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }

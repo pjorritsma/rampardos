@@ -3,7 +3,6 @@ package views
 import (
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/lenisko/rampardos/internal/services"
 )
 
@@ -53,14 +52,6 @@ type DatasetsAddContext struct {
 	PageID         string
 	PageName       string
 	OpenFreeMapURL string
-}
-
-// DatasetsDeleteContext is the template context for delete dataset page
-type DatasetsDeleteContext struct {
-	BaseContext
-	PageID   string
-	PageName string
-	Name     string
 }
 
 // Render handles GET /admin/datasets
@@ -148,18 +139,4 @@ func (v *DatasetsView) RenderAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v.templates.Render(w, "datasets_add.html", ctx)
-}
-
-// RenderDelete handles GET /admin/datasets/delete/:name
-func (v *DatasetsView) RenderDelete(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-
-	ctx := DatasetsDeleteContext{
-		BaseContext: NewBaseContext(),
-		PageID:      "datasets",
-		PageName:    "Delete Dataset",
-		Name:        name,
-	}
-
-	v.templates.Render(w, "datasets_delete.html", ctx)
 }

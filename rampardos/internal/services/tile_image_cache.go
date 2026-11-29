@@ -109,6 +109,25 @@ func (c *TileImageCache) SetSize(size int) {
 	c.publishLocked()
 }
 
+// RemoveFunc drops every entry whose key matches and returns how many
+// it dropped. Used when a style's cached tiles are purged from disk, so
+// stitching does not keep serving the decoded copies.
+func (c *TileImageCache) RemoveFunc(match func(key string) bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for key, elem := range c.entries {
+		if match(key) {
+			c.removeLocked(elem)
+			n++
+		}
+	}
+	if n > 0 {
+		c.publishLocked()
+	}
+	return n
+}
+
 // Bytes returns the decoded pixel bytes currently held.
 func (c *TileImageCache) Bytes() int64 {
 	c.mu.Lock()

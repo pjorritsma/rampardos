@@ -117,8 +117,9 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `PORT` | HTTP server port | `9000` |
 | `HOSTNAME` | HTTP bind hostname | `0.0.0.0` |
 | `REQUEST_TIMEOUT` | Per-request deadline (Go duration: `10s`, `2m`, …) | `10s` |
-| `ADMIN_USERNAME` | Admin basic-auth username (empty disables dashboard) | — |
-| `ADMIN_PASSWORD` | Admin basic-auth password | — |
+| `ADMIN_USERNAME` | Admin dashboard username (empty disables dashboard) | — |
+| `ADMIN_PASSWORD` | Admin dashboard password | — |
+| `ADMIN_SESSION_TTL` | How long an admin login lasts (Go duration) | `12h` |
 | `PREVIEW_LATITUDE` | Admin /styles preview centre | `52.5200` |
 | `PREVIEW_LONGITUDE` | Admin /styles preview centre | `13.4050` |
 | `DEFAULT_IMAGE_FORMAT` | `png`, `jpeg`, or `webp` | `png` |
@@ -227,11 +228,24 @@ either set `tileSize: 512, zoomOffset: -1`, or request
 `?tileSize=256` to get a 256×256 tile (512×512 at `scale=2`) with
 labels sized for a 256-px slot. `tileSize=256` is local styles only.
 
-### Admin (basic auth)
+### Admin dashboard
 
 Gated by `ADMIN_USERNAME` / `ADMIN_PASSWORD`. UI under `/admin/...`,
 JSON / WebSocket API under `/admin/api/...`. Full route table:
 `rampardos/cmd/server/main.go`.
+
+Browsers sign in at `/admin/login` and get a session cookie that lasts
+`ADMIN_SESSION_TTL`; *Log out* in the settings menu ends it. Sessions
+are kept in memory, so a restart signs everyone out. Scripts can keep
+sending HTTP Basic credentials (`curl -u user:pass …`) with each
+request. Five failed logins from one IP within 15 minutes lock that IP
+out for the rest of the window. Cross-site `POST`/`PUT`/`DELETE`
+requests to `/admin` are refused (CSRF protection).
+
+The per-IP limit uses the client address after `X-Forwarded-For` /
+`X-Real-IP`, so expose the dashboard only through a proxy that sets
+those headers itself, and serve it over HTTPS: the password and the
+session cookie travel with every request.
 
 - `/admin/stats` — cache and request stats
 - `/admin/datasets` — upload, activate, combine, reload mbtiles

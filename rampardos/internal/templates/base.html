@@ -2,136 +2,102 @@
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="dark">
     <head>
-        <title>Rampardos{{if .PageName}} - {{.PageName}}{{end}}</title>
+        <title>{{if .PageName}}{{.PageName}} · {{end}}Rampardos</title>
 
         <meta charset="utf-8"/>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-<link rel="stylesheet" href="/static/css/fontawesome.min.css">
+        <script>
+            // Apply the saved theme before first paint (no dark flash for light-mode users).
+            (function () {
+                var theme = 'dark';
+                try { theme = localStorage.getItem('theme') || 'dark'; } catch (e) {}
+                document.documentElement.setAttribute('data-bs-theme', theme);
+            })();
+        </script>
+
+        <link rel="stylesheet" href="/static/css/fontawesome.min.css">
         <link rel="stylesheet" href="/static/css/bootstrap.min.css">
-        <link rel="stylesheet" href="/static/css/datatables.min.css">
+        <link rel="stylesheet" href="/static/css/admin.css">
         {{template "stylesheets" .}}
 
         <script src="/static/js/jquery.min.js"></script>
         <script src="/static/js/bootstrap.bundle.min.js"></script>
-        <script src="/static/js/datatables.min.js"></script>
-        <script src="/static/js/ace.min.js"></script>
-        <script src="/static/js/mode-json.min.js"></script>
-        <script src="/static/js/theme-monokai.min.js"></script>
-        <script src="/static/js/theme-chrome.min.js"></script>
-        <script src="/static/js/chart.umd.min.js"></script>
+        <script src="/static/js/admin.js"></script>
         {{template "scripts" .}}
     </head>
 
     <body>
-        <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-            <div class="container-fluid">
-                <a class="navbar-brand d-flex align-items-center ms-3" href="/">Rampardos</a>
-                <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarText" aria-controls="navbarText" aria-expanded="false" aria-label="Toggle navigation">
-                    <span class="navbar-toggler-icon"></span>
-                </button>
-                <div class="collapse navbar-collapse" id="navbarText">
-                    <ul class="navbar-nav me-auto">
-                        <li class="nav-item">
-                            <a class="nav-link{{if eq .PageID "datasets"}} active{{end}}" href="/admin/datasets">Datasets</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link{{if eq .PageID "styles"}} active{{end}}" href="/admin/styles">Styles</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link{{if eq .PageID "fonts"}} active{{end}}" href="/admin/fonts">Fonts</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link{{if eq .PageID "templates"}} active{{end}}" href="/admin/templates">Templates</a>
-                        </li>
-                    </ul>
-                <div class="navbar-nav flex-row gap-2 mt-3 mt-lg-0">
-                    <button id="themeToggle" class="btn btn-sm btn-outline-secondary" onclick="toggleTheme()" title="Toggle Light Mode">
-                        <i id="themeIcon" class="fas fa-sun"></i>
-                    </button>
-                    <button id="debugToggle" class="btn btn-sm {{if .DebugEnabled}}btn-warning{{else}}btn-outline-secondary{{end}}" onclick="toggleDebug()" title="Toggle Console Debug Logging">
-                        <i class="fas fa-bug"></i> <span id="debugStatus">Debug</span>
+        {{if .HideNav}}
+        {{template "content" .}}
+        {{else}}
+        <div class="app">
+            <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+                <a class="sidebar-brand" href="/admin/stats">
+                    <span class="brand-mark"><i class="fas fa-map-marked-alt"></i></span>
+                    Rampardos
+                </a>
+                <nav class="sidebar-nav">
+                    <div class="nav-section">Overview</div>
+                    <a class="sidebar-link{{if eq .PageID "stats"}} active{{end}}" href="/admin/stats"><i class="fas fa-chart-line"></i> Dashboard</a>
+                    <a class="sidebar-link{{if eq .PageID "map"}} active{{end}}" href="/admin/map"><i class="fas fa-map"></i> Map</a>
+
+                    <div class="nav-section">Tiles</div>
+                    <a class="sidebar-link{{if eq .PageID "datasets"}} active{{end}}" href="/admin/datasets"><i class="fas fa-database"></i> Datasets</a>
+                    <a class="sidebar-link{{if eq .PageID "tiles"}} active{{end}}" href="/admin/tiles"><i class="fas fa-layer-group"></i> Tile cache</a>
+
+                    <div class="nav-section">Rendering</div>
+                    <a class="sidebar-link{{if eq .PageID "styles"}} active{{end}}" href="/admin/styles"><i class="fas fa-palette"></i> Styles</a>
+                    <a class="sidebar-link{{if eq .PageID "fonts"}} active{{end}}" href="/admin/fonts"><i class="fas fa-font"></i> Fonts</a>
+                    <a class="sidebar-link{{if or (eq .PageID "templates") (eq .PageID "convert")}} active{{end}}" href="/admin/templates"><i class="fas fa-code"></i> Templates</a>
+                </nav>
+                <div class="sidebar-footer">
+                    <div class="dropup flex-grow-1 min-w-0">
+                        <button class="account-button" type="button" data-bs-toggle="dropdown" aria-expanded="false" title="Settings &amp; account" aria-label="Settings and account">
+                            <span class="avatar">{{initial .AdminUser}}<span id="debugDot" class="debug-dot{{if not .DebugEnabled}} d-none{{end}}" title="Debug logging is on"></span></span>
+                            <span class="d-flex flex-column min-w-0">
+                                <span class="account-name text-truncate">{{.AdminUser}}</span>
+                                <span class="account-role">Administrator</span>
+                            </span>
+                            <i class="fas fa-chevron-up ms-auto small text-body-secondary"></i>
+                        </button>
+                        <ul class="dropdown-menu" style="min-width: 230px">
+                            <li><h6 class="dropdown-header">Server settings</h6></li>
+                            <li>
+                                <button class="dropdown-item d-flex align-items-center justify-content-between" type="button" onclick="toggleDebug()" title="Verbose logging for the whole server, not only for you">
+                                    <span><i class="fas fa-bug fa-fw me-1"></i> Debug logging</span>
+                                    <span id="debugState" class="badge ms-2 {{if .DebugEnabled}}text-bg-warning{{else}}text-bg-secondary{{end}}">{{if .DebugEnabled}}On{{else}}Off{{end}}</span>
+                                </button>
+                            </li>
+                            <li><a class="dropdown-item" href="/metrics" target="_blank" rel="noopener"><i class="fas fa-wave-square fa-fw me-1"></i> Prometheus metrics</a></li>
+                            <li><hr class="dropdown-divider"></li>
+                            <li>
+                                <form method="POST" action="/admin/logout" class="m-0">
+                                    <button class="dropdown-item" type="submit"><i class="fas fa-sign-out-alt fa-fw me-1"></i> Log out</button>
+                                </form>
+                            </li>
+                        </ul>
+                    </div>
+                    <button class="icon-button" type="button" onclick="toggleTheme()" title="Toggle light/dark theme" aria-label="Toggle light/dark theme">
+                        <i id="themeIcon" class="fas fa-adjust"></i>
                     </button>
                 </div>
-                </div>
+            </aside>
+            <div class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
+
+            <div class="app-main">
+                <header class="mobile-topbar">
+                    <button class="icon-button" type="button" onclick="toggleSidebar()" aria-label="Open navigation"><i class="fas fa-bars"></i></button>
+                    <a class="sidebar-brand" href="/admin/stats"><span class="brand-mark"><i class="fas fa-map-marked-alt"></i></span> Rampardos</a>
+                </header>
+                <main class="content{{if or (eq .PageID "map") (eq .PageID "templates-edit")}} content-full{{end}}">
+                    {{template "content" .}}
+                </main>
             </div>
-        </nav>
-        <script>
-            function updateDebugButton(enabled) {
-                var btn = document.getElementById('debugToggle');
-                var status = document.getElementById('debugStatus');
-                if (enabled) {
-                    btn.className = 'btn btn-sm btn-warning';
-                    status.textContent = 'Debug';
-                } else {
-                    btn.className = 'btn btn-sm btn-outline-secondary';
-                    status.textContent = 'Debug';
-                }
-            }
+        </div>
+        {{end}}
 
-            function toggleDebug() {
-                $.ajax({
-                    type: "POST",
-                    url: "/admin/api/settings/debug/toggle",
-                    success: function(response) {
-                        updateDebugButton(response.enabled);
-                    },
-                    error: function() {
-                        showToast('Failed to toggle debug mode', 'danger');
-                    }
-                });
-            }
-
-            function toggleTheme() {
-                var html = document.documentElement;
-                var icon = document.getElementById('themeIcon');
-                var isDark = html.getAttribute('data-bs-theme') === 'dark';
-                if (isDark) {
-                    html.setAttribute('data-bs-theme', 'light');
-                    icon.className = 'fas fa-moon';
-                    localStorage.setItem('theme', 'light');
-                } else {
-                    html.setAttribute('data-bs-theme', 'dark');
-                    icon.className = 'fas fa-sun';
-                    localStorage.setItem('theme', 'dark');
-                }
-                // Dispatch event for Ace editors to update theme
-                window.dispatchEvent(new CustomEvent('themeChanged', { detail: { dark: !isDark } }));
-            }
-
-            // Apply saved theme on load
-            (function() {
-                var savedTheme = localStorage.getItem('theme') || 'dark';
-                document.documentElement.setAttribute('data-bs-theme', savedTheme);
-                if (savedTheme === 'light') {
-                    document.getElementById('themeIcon').className = 'fas fa-moon';
-                }
-            })();
-
-            // Global toast notification
-            function showToast(message, type) {
-                var toastEl = document.getElementById('global-toast');
-                var toastBody = toastEl.querySelector('.toast-body');
-                toastBody.textContent = message;
-                toastEl.classList.remove('text-bg-success', 'text-bg-danger', 'text-bg-warning', 'text-bg-info');
-                toastEl.classList.add('text-bg-' + (type || 'danger'));
-                var toast = new bootstrap.Toast(toastEl, { delay: type === 'success' ? 3000 : 5000 });
-                toast.show();
-            }
-
-            // Global confirm dialog
-            var confirmCallback = null;
-            function showConfirm(message, callback) {
-                confirmCallback = callback;
-                document.getElementById('confirm-message').textContent = message;
-                new bootstrap.Modal(document.getElementById('confirm-modal')).show();
-            }
-            function confirmYes() {
-                bootstrap.Modal.getInstance(document.getElementById('confirm-modal')).hide();
-                if (confirmCallback) confirmCallback();
-            }
-        </script>
-        <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3">
+        <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1090">
             <div id="global-toast" class="toast align-items-center border-0" role="alert" aria-live="assertive" aria-atomic="true">
                 <div class="d-flex">
                     <div class="toast-body"></div>
@@ -139,38 +105,47 @@
                 </div>
             </div>
         </div>
-        <!-- Confirm Modal -->
-        <div class="modal fade" id="confirm-modal" tabindex="-1">
+
+        <div class="modal fade" id="confirm-modal" tabindex="-1" aria-labelledby="confirm-title" aria-hidden="true">
             <div class="modal-dialog modal-dialog-centered">
                 <div class="modal-content">
                     <div class="modal-header">
-                        <h5 class="modal-title"><i class="fas fa-question-circle"></i> Confirm</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                        <h5 class="modal-title" id="confirm-title">Confirm</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                     </div>
                     <div class="modal-body">
-                        <p id="confirm-message"></p>
+                        <p id="confirm-message" class="mb-0"></p>
                     </div>
                     <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="button" class="btn btn-danger" onclick="confirmYes()">Confirm</button>
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="button" class="btn btn-danger" id="confirm-yes" onclick="confirmYes()">Confirm</button>
                     </div>
                 </div>
             </div>
         </div>
-        <br>
-        {{template "content" .}}
-        <br>
     </body>
 </html>
 {{end}}
 
-{{define "stylesheets"}}
-<style>
-    table .btn-group { max-width: 120px; }
-    table .btn-group .btn { flex: 1; }
-    .dt-search { margin-bottom: 1rem; }
-    .dt-info, .dt-paging { margin-top: 1rem; }
-</style>
-{{end}}
+{{define "stylesheets"}}{{end}}
 {{define "scripts"}}{{end}}
 {{define "content"}}{{end}}
+
+{{/* Per-page library includes, so a page loads only what it uses. */}}
+{{define "datatables"}}
+        <link rel="stylesheet" href="/static/css/datatables.min.css">
+        <script src="/static/js/datatables.min.js"></script>
+{{end}}
+{{define "ace"}}
+        <script src="/static/js/ace.min.js"></script>
+        <script src="/static/js/mode-json.min.js"></script>
+        <script src="/static/js/theme-monokai.min.js"></script>
+        <script src="/static/js/theme-chrome.min.js"></script>
+{{end}}
+{{define "chartjs"}}
+        <script src="/static/js/chart.umd.min.js"></script>
+{{end}}
+{{define "leaflet"}}
+        <link rel="stylesheet" href="/static/css/leaflet.css">
+        <script src="/static/js/leaflet.js"></script>
+{{end}}
