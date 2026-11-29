@@ -32,37 +32,35 @@ DOCKER_PLATFORMS=linux/amd64
 # It MUST stay in sync with the ARG in the Dockerfile and with the binding
 # version in rampardos/go.mod — the Docker build asserts the go.mod side,
 # so a drift fails the build rather than linking a library the binding was
-# not built against.
-MLN_FFI_VERSION ?= 0.202610.3
+# not built against. It defaults to the binding version in go.mod, so the
+# library fetch-ffi downloads always matches the binding that links it.
+MLN_FFI_VERSION ?= $(shell sed -n 's/.*maplibre-native-ffi v//p' $(GO_DIR)/go.mod)
 MLN_FFI_DIR_HOST ?= $(HOME)/dev/maplibre-native-ffi
 
 # Default target
 all: build
 
-## build: Build the Go binary and install Node worker deps
+## build: Build the binary. On Linux this is build-go-renderer (run fetch-ffi
+##        first); elsewhere it builds without the renderer, which is Linux-only.
+ifeq ($(shell uname -s),Linux)
+build: build-go-renderer
+else
 build:
-	@echo "Building $(BINARY_NAME)..."
+	@echo "Building $(BINARY_NAME) without the renderer (Linux only; serve maps from Docker)..."
 	@mkdir -p $(BUILD_DIR)
 	cd $(GO_DIR) && $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME) ./cmd/server
 	@echo "Binary: $(BUILD_DIR)/$(BINARY_NAME)"
+endif
 
-## build-fast: Build Go binary only (no FFI; go-pool needs build-go-renderer)
-build-fast:
-	@mkdir -p $(BUILD_DIR)
-	cd $(GO_DIR) && $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME) ./cmd/server
+## build-fast: Same as build
+build-fast: build
 
-## build-linux: Cross-compile for Linux amd64
-build-linux:
-	@mkdir -p $(BUILD_DIR)
-	cd $(GO_DIR) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 ./cmd/server
-
-## build-all: Build for multiple platforms
-build-all:
-	@mkdir -p $(BUILD_DIR)
-	cd $(GO_DIR) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 ./cmd/server
-	cd $(GO_DIR) && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME)-linux-arm64 ./cmd/server
-	cd $(GO_DIR) && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 ./cmd/server
-	cd $(GO_DIR) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 ./cmd/server
+## build-linux, build-all: Not supported. A cross-compile cannot link the
+##        renderer, which needs CGO and the target's libmaplibre-native-c.so.
+build-linux build-all:
+	@echo "$@: the renderer needs CGO and libmaplibre-native-c.so for the target." >&2
+	@echo "Use 'make docker-build', or 'make fetch-ffi build-go-renderer' on Linux." >&2
+	@exit 1
 
 ## run: Build and run locally with sensible defaults
 run: build
