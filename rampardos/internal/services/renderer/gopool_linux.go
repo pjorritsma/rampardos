@@ -82,6 +82,12 @@ type GoPoolRenderer struct {
 	// a style shares and whose workers read it whenever they start. A
 	// build only writes it while its config is current (see loadPool).
 	prepMu sync.Mutex
+
+	// builds counts loadPool calls in flight. Their workers attach to
+	// device, and neither a cold build (getOrCreatePool) nor a reload's
+	// rebuild is in r.pools yet, so Close waits for them before it
+	// releases the device. Added to under mu while !closed.
+	builds sync.WaitGroup
 }
 
 // errPoolClosed is returned by dispatch on a pool that a reload has
@@ -91,6 +97,9 @@ var errPoolClosed = errors.New("renderer: pool closed")
 // errStaleConfig is returned by loadPool when a reload has replaced the
 // config it was given.
 var errStaleConfig = errors.New("renderer: config superseded by a reload")
+
+// errRendererClosed is returned by loadPool once Close has begun.
+var errRendererClosed = errors.New("renderer: closed")
 
 func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 	if cfg.PoolSize <= 0 {
@@ -297,6 +306,15 @@ func (r *GoPoolRenderer) renderViewportImage(ctx context.Context, req ViewportRe
 // loadPool builds a pool from rcfg, a snapshot of r.cfg taken under mu
 // at reload generation gen (ReloadStyles updates its TileJSON).
 func (r *GoPoolRenderer) loadPool(rcfg Config, gen uint64, id string, ratio int) (*goStylePool, error) {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil, errRendererClosed
+	}
+	r.builds.Add(1)
+	r.mu.Unlock()
+	defer r.builds.Done()
+
 	// The prepared file is shared by every pool of the style, and a worker
 	// reads it whenever it starts, including workers a pool grows later.
 	// A build from a superseded config would overwrite the current
@@ -331,7 +349,20 @@ func (r *GoPoolRenderer) loadPool(rcfg Config, gen uint64, id string, ratio int)
 		startupTimeout:    rcfg.StartupTimeout,
 		renderTimeout:     rcfg.RenderTimeout,
 	}
-	return newGoStylePool(cfg)
+	p, err := newGoStylePool(cfg)
+	if err != nil {
+		return nil, err
+	}
+	// Close may have begun during the build and is waiting on builds to
+	// release the device; tear this pool down before that happens.
+	r.mu.RLock()
+	closed := r.closed
+	r.mu.RUnlock()
+	if closed {
+		p.close()
+		return nil, errRendererClosed
+	}
+	return p, nil
 }
 
 // prepareStyleFiles writes the style's prepared copy, and the composite
@@ -457,10 +488,10 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 	// dataset's zoom range and the tile cache drops stale blobs.
 	var tileJSON map[string]any
 	if r.store != nil {
-		if err := r.store.Reopen(); err != nil {
-			slog.Error("Reload: tile store reopen failed; keeping previous dataset handle", "error", err)
-		} else if tj, err := r.store.TileJSON(); err != nil {
-			slog.Error("Reload: dataset metadata unusable; keeping previous TileJSON", "error", err)
+		// Reopen swaps only once the new dataset's TileJSON is built, so
+		// on failure the store and the pools both stay on the old dataset.
+		if tj, err := r.store.Reopen(); err != nil {
+			slog.Error("Reload: tile store reopen failed; keeping the previous dataset", "error", err)
 		} else {
 			tileJSON = tj
 		}
@@ -478,6 +509,7 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 	r.mu.Unlock()
 
 	built := make(map[string]*goStylePool, len(keys))
+	var removed []string
 	for _, key := range keys {
 		if ctx.Err() != nil {
 			for _, p := range built {
@@ -488,6 +520,15 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 		styleID, ratio := parsePoolKey(key)
 		pool, err := r.loadPool(rcfg, gen, styleID, ratio)
 		if err != nil {
+			// A style deleted from disk has nothing left to serve; keeping
+			// its pool would render it until restart. Any other failure
+			// (say, a broken edit) keeps the previous pool serving.
+			stylePath := filepath.Join(rcfg.StylesDir, styleID, "style.json")
+			if _, serr := os.Stat(stylePath); errors.Is(serr, os.ErrNotExist) {
+				slog.Info("Reload: style removed; dropping its pool", "style", styleID, "ratio", ratio)
+				removed = append(removed, key)
+				continue
+			}
 			slog.Error("Reload: pool rebuild failed; keeping the previous pool", "style", styleID, "ratio", ratio, "error", err)
 			continue
 		}
@@ -504,12 +545,20 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 		}
 		return fmt.Errorf("renderer: closed")
 	}
-	old := make([]*goStylePool, 0, len(built))
+	old := make([]*goStylePool, 0, len(built)+len(removed))
 	for key, pool := range built {
 		if prev, ok := r.pools[key]; ok {
 			old = append(old, prev)
 		}
 		r.pools[key] = pool
+	}
+	// getOrCreatePool refuses a style without style.json, so nothing can
+	// have reinstalled a removed key meanwhile.
+	for _, key := range removed {
+		if prev, ok := r.pools[key]; ok {
+			old = append(old, prev)
+			delete(r.pools, key)
+		}
 	}
 	r.mu.Unlock()
 
@@ -534,6 +583,9 @@ func (r *GoPoolRenderer) Close() error {
 	for _, pool := range pools {
 		pool.close()
 	}
+	// A build in flight attaches workers to the device; let it finish
+	// (it sees closed and tears its pool down) before releasing it.
+	r.builds.Wait()
 	// Sessions keep working until they detach, so the device may go even
 	// if a worker is still tearing down.
 	if err := r.device.Release(); err != nil {

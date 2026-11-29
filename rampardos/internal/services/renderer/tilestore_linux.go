@@ -147,20 +147,28 @@ func (s *TileStore) open() (*sql.DB, *sql.Stmt, error) {
 }
 
 // Reopen swaps to the current dataset file (the mbtiles path is a
-// symlink the admin pipeline retargets) and drops the tile cache. The
-// new file is opened before the old one is closed, so a failure leaves
-// the store serving the previous dataset.
-func (s *TileStore) Reopen() error {
+// symlink the admin pipeline retargets), drops the tile cache, and
+// returns the new dataset's TileJSON. The new file is opened, and its
+// TileJSON built, before the old one is closed, so a failure leaves the
+// store serving the previous dataset: the store and the TileJSON the
+// pools are built from never describe different datasets.
+func (s *TileStore) Reopen() (map[string]any, error) {
 	db, stmt, err := s.open()
 	if err != nil {
-		return err
+		return nil, err
+	}
+	tj, err := tileJSONFrom(db)
+	if err != nil {
+		_ = stmt.Close()
+		_ = db.Close()
+		return nil, err
 	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		_ = stmt.Close()
 		_ = db.Close()
-		return fmt.Errorf("renderer: tile store is closed")
+		return nil, fmt.Errorf("renderer: tile store is closed")
 	}
 	oldDB, oldStmt := s.db, s.stmt
 	s.db, s.stmt = db, stmt
@@ -179,7 +187,7 @@ func (s *TileStore) Reopen() error {
 		_ = oldDB.Close()
 	}
 	s.reportCacheSize()
-	return nil
+	return tj, nil
 }
 
 func (s *TileStore) Close() {
@@ -203,7 +211,11 @@ func (s *TileStore) Metadata() (map[string]string, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("renderer: tile store is closed")
 	}
-	rows, err := s.db.Query("SELECT name, value FROM metadata")
+	return metadataFrom(s.db)
+}
+
+func metadataFrom(db *sql.DB) (map[string]string, error) {
+	rows, err := db.Query("SELECT name, value FROM metadata")
 	if err != nil {
 		return nil, fmt.Errorf("renderer: read mbtiles metadata: %w", err)
 	}
@@ -225,7 +237,16 @@ func (s *TileStore) Metadata() (map[string]string, error) {
 // requests above it fetch the parent tile, exactly as the native
 // mbtiles source behaved.
 func (s *TileStore) TileJSON() (map[string]any, error) {
-	meta, err := s.Metadata()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, fmt.Errorf("renderer: tile store is closed")
+	}
+	return tileJSONFrom(s.db)
+}
+
+func tileJSONFrom(db *sql.DB) (map[string]any, error) {
+	meta, err := metadataFrom(db)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +260,13 @@ func (s *TileStore) TileJSON() (map[string]any, error) {
 	if v, err := strconv.Atoi(meta["maxzoom"]); err == nil {
 		tj["maxzoom"] = v
 	} else {
-		return nil, fmt.Errorf("renderer: mbtiles metadata has no usable maxzoom (%q)", meta["maxzoom"])
+		// The metadata is optional in practice; the deepest zoom the file
+		// holds is what the native mbtiles source would overzoom from.
+		var deepest sql.NullInt64
+		if qerr := db.QueryRow("SELECT MAX(zoom_level) FROM tiles").Scan(&deepest); qerr != nil || !deepest.Valid {
+			return nil, fmt.Errorf("renderer: mbtiles has no usable maxzoom (metadata %q, tiles: %v)", meta["maxzoom"], qerr)
+		}
+		tj["maxzoom"] = int(deepest.Int64)
 	}
 	if b := meta["bounds"]; b != "" {
 		parts := strings.Split(b, ",")

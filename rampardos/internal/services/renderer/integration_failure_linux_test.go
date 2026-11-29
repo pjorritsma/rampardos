@@ -128,6 +128,82 @@ func TestReloadWithBrokenStyleKeepsServing(t *testing.T) {
 	runRenderAssertions(t, r)
 }
 
+// TestReloadDropsRemovedStyle: unlike a broken style, a style deleted
+// from disk has nothing to serve. Keeping its pool rendered the deleted
+// style until restart; the reload must drop it.
+func TestReloadDropsRemovedStyle(t *testing.T) {
+	cfg := setupIntegrationFixtures(t)
+	ri, err := NewGoPoolRenderer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ri.Close()
+	r := ri.(*GoPoolRenderer)
+
+	runRenderAssertions(t, r)
+	if err := os.RemoveAll(filepath.Join(cfg.StylesDir, "bg")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReloadStyles(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.mu.RLock()
+	_, kept := r.pools[poolKey("bg", 1)]
+	r.mu.RUnlock()
+	if kept {
+		t.Fatal("the removed style's pool is still installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := r.Render(ctx, Request{StyleID: "bg", Scale: 1, Format: "png"}); err == nil {
+		t.Fatal("a removed style still rendered")
+	}
+}
+
+// TestCloseWaitsForInFlightBuild: a cold build attaches workers to the
+// shared device before its pool is installed, so Close must not release
+// the device under it. The build has to come back refused, its pool
+// torn down, instead of attaching to a released device.
+func TestCloseWaitsForInFlightBuild(t *testing.T) {
+	cfg := setupIntegrationFixtures(t)
+	ri, err := NewGoPoolRenderer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ri.(*GoPoolRenderer)
+
+	// loadPool writes the prepared style just before it starts workers.
+	prepared := filepath.Join(cfg.StylesDir, "bg", "style.prepared.json")
+	built := make(chan error, 1)
+	go func() {
+		_, err := r.getOrCreatePool("bg", 1)
+		built <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(prepared); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the build never wrote the prepared style")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-built:
+		if err == nil || !strings.Contains(err.Error(), "closed") {
+			t.Fatalf("build overlapping Close returned %v, want it refused as closed", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the build overlapping Close never returned")
+	}
+}
+
 // TestMissingResourcesReport pins how glyph and sprite load failures
 // behave. Each fails the still with a bare native error, so every render
 // error must name the resource, and each failing resource is recorded

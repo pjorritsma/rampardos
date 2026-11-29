@@ -117,7 +117,8 @@ visible in the code.
   under llvmpipe) and every worker attaches its session to it with
   `AttachOffscreen`. The library opens Mesa's surfaceless EGL platform
   itself, so the image needs no `EGL_PLATFORM`. Only `Close` releases
-  it. Teardown releases session, map, runtime in that order, each
+  it, and only after in-flight builds (`builds`) finish: a cold build or
+  a reload's rebuild attaches workers before its pool is in `r.pools`. Teardown releases session, map, runtime in that order, each
   awaited within the settle budget; once one fails or overruns, it and
   the rest are `Dispose`d. Tests that build a pool directly pass
   `newTestDevice(t)`, or each session makes its own GLES device.
@@ -252,7 +253,13 @@ visible in the code.
 - `loadPool` runs outside the write lock so in-flight renders keep
   going. The swap replaces only the keys it rebuilt, never
   `r.pools` wholesale: a pool a concurrent `getOrCreatePool` added
-  stays, and a pool whose rebuild failed keeps serving.
+  stays, and a pool whose rebuild failed keeps serving — unless its
+  `style.json` is gone, in which case the pool is dropped
+  (`TestReloadDropsRemovedStyle`).
+- `TileStore.Reopen` returns the new dataset's TileJSON and swaps only
+  once it is built, so the store and the pools never describe different
+  datasets. A dataset without `maxzoom` metadata takes the deepest zoom
+  in its tiles table.
 - `getOrCreatePool` builds outside `mu` too (singleflight per key):
   holding the write lock for a pool's startup stalled every warm pool.
   A pool whose build overlapped a reload (`r.gen` moved) is discarded

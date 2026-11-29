@@ -149,7 +149,7 @@ func TestTileStoreReopenFollowsSymlink(t *testing.T) {
 	if _, found, _ := s.Get(2, 1, 1); !found {
 		t.Fatal("tile missing before reopen")
 	}
-	if err := s.Reopen(); err != nil {
+	if _, err := s.Reopen(); err != nil {
 		t.Fatalf("Reopen: %v", err)
 	}
 	if _, found, _ := s.Get(2, 1, 1); !found {
@@ -179,7 +179,7 @@ func TestTileStoreFailedReopenKeepsPreviousDataset(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "missing.mbtiles"), link); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reopen(); err == nil {
+	if _, err := s.Reopen(); err == nil {
 		t.Fatal("Reopen onto a missing file succeeded")
 	}
 
@@ -217,7 +217,7 @@ func TestTileStoreReadFromBeforeReopenIsNotCached(t *testing.T) {
 		if err := os.Symlink(pathB, link); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Reopen(); err != nil {
+		if _, err := s.Reopen(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -269,10 +269,91 @@ func TestTileStoreReopenAfterCloseStaysClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if err := s.Reopen(); err == nil {
+	if _, err := s.Reopen(); err == nil {
 		t.Fatal("Reopen after Close succeeded")
 	}
 	if s.db != nil || s.stmt != nil {
 		t.Fatal("Reopen after Close installed new handles")
+	}
+}
+
+// buildMbtilesNoMaxzoom writes an mbtiles whose metadata has no maxzoom,
+// with tiles at zooms 2 and 5.
+func buildMbtilesNoMaxzoom(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "nomax.mbtiles")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB)`,
+		`CREATE TABLE metadata (name TEXT, value TEXT)`,
+		`INSERT INTO metadata VALUES ('name','nomax')`,
+		`INSERT INTO tiles VALUES (2, 1, 2, x'00')`,
+		`INSERT INTO tiles VALUES (5, 3, 4, x'00')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	return path
+}
+
+// With no maxzoom in the metadata, the deepest zoom in the tiles table
+// is the overzoom ceiling, as it was for the native mbtiles source.
+func TestTileStoreTileJSONMaxzoomFromTiles(t *testing.T) {
+	s, err := newTileStore(buildMbtilesNoMaxzoom(t), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tj, err := s.TileJSON()
+	if err != nil {
+		t.Fatalf("TileJSON: %v", err)
+	}
+	if tj["maxzoom"] != 5 {
+		t.Fatalf("maxzoom = %v, want 5 from the tiles table", tj["maxzoom"])
+	}
+}
+
+// A Reopen onto a dataset whose TileJSON cannot be built must not swap:
+// the pools are rebuilt from the TileJSON Reopen returns, so swapping the
+// store alone would serve the new dataset under the old zoom range.
+func TestTileStoreReopenWithUnusableMetadataKeepsPreviousDataset(t *testing.T) {
+	pathA, want := buildTestMbtiles(t)
+	pathB := filepath.Join(t.TempDir(), "nometa.mbtiles")
+	db, err := sql.Open("sqlite3", pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	link := filepath.Join(t.TempDir(), "Combined.mbtiles")
+	if err := os.Symlink(pathA, link); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newTileStore(link, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pathB, link); err != nil {
+		t.Fatal(err)
+	}
+	if tj, err := s.Reopen(); err == nil {
+		t.Fatalf("Reopen onto a dataset without metadata succeeded: %v", tj)
+	}
+	got, found, err := s.Get(2, 1, 1)
+	if err != nil || !found || !bytes.Equal(got, want) {
+		t.Fatalf("Get after the refused Reopen = %q found=%v err=%v, want the previous dataset's tile", got, found, err)
 	}
 }
