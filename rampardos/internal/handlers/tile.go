@@ -159,6 +159,10 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 	// piggyback on the leader's result and do not double-count.
 	var sfSource string
 	var sfStart time.Time
+	// The shared generation must outlive the leader's request: a leader
+	// that disconnects would otherwise fail every follower waiting on
+	// the same tile (see CLAUDE.md, "Singleflight cancellation").
+	genCtx := context.WithoutCancel(ctx)
 	_, err, _ := h.sfg.Do(path, func() (any, error) {
 		// Double-check cache inside singleflight (another request may
 		// have populated it between our outer check and acquiring the
@@ -183,11 +187,11 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 			tileURL = strings.ReplaceAll(tileURL, "{format}", string(format))
 
 			sfSource = services.TileSourceExternal
-			return nil, services.DownloadFile(ctx, tileURL, path, "image", 0)
+			return nil, services.DownloadFile(genCtx, tileURL, path, "image", 0)
 		}
 
 		sfSource = services.TileSourceLocal
-		encoded, err := h.renderer.Render(ctx, renderer.Request{
+		encoded, err := h.renderer.Render(genCtx, renderer.Request{
 			StyleID: style,
 			Z:       z, X: x, Y: y,
 			Scale:    scale,
