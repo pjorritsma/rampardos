@@ -84,9 +84,9 @@ func (h *TileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	scale, err := strconv.ParseUint(scaleStr, 10, 8)
-	if err != nil || scale < 1 {
+	if err != nil || scale < 1 || scale > models.MaxScale {
 		services.GlobalMetrics.RecordValidationError("tile", "scale")
-		http.Error(w, "Invalid scale parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid scale parameter (1-%d)", models.MaxScale), http.StatusBadRequest)
 		return
 	}
 
@@ -187,7 +187,7 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 			tileURL = strings.ReplaceAll(tileURL, "{format}", string(format))
 
 			sfSource = services.TileSourceExternal
-			return nil, services.DownloadFile(genCtx, tileURL, path, "image", 0)
+			return nil, services.DownloadFile(genCtx, tileURL, path, "image", services.AssetDownloadTimeout)
 		}
 
 		sfSource = services.TileSourceLocal

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,6 +88,37 @@ func TestTileCacheScanAndPurge(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "osm-bright-1-0-0-1.png")); err != nil {
 		t.Fatal("purging osm removed an osm-bright tile")
+	}
+}
+
+// A style lookup that fails after StartPurge's check must not turn every
+// file into "unknown": the purge uses the IDs StartPurge checked.
+func TestTileCachePurgeUnknownSurvivesLaterLookupFailure(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"osm-1-0-0-1.png", "osm-bright-1-0-0-1.png", "old-3-1-1-1.png"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls atomic.Int32
+	m := NewTileCacheManager(dir, func() []string {
+		if calls.Add(1) == 1 {
+			return []string{"osm", "osm-bright"}
+		}
+		return nil // the style lookup fails from here on
+	})
+
+	if err := m.StartPurge(otherStyle); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return !m.Status().Running })
+	if st := m.Status(); st.LastPurge == nil || st.LastPurge.Files != 1 {
+		t.Fatalf("purge result = %+v, want only the orphan removed", st.LastPurge)
+	}
+	for _, name := range []string{"osm-1-0-0-1.png", "osm-bright-1-0-0-1.png"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("purging unknown files removed %s", name)
+		}
 	}
 }
 

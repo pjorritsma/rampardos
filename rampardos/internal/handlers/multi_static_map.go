@@ -149,10 +149,18 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	// Collect all maps to generate
+	// Collect all maps to generate. Components skip the single
+	// staticmap handler's validation, so the size limits are checked
+	// here: an unbounded scale or size would let one request render a
+	// frame of gigabytes.
 	var mapsToGenerate []models.StaticMap
 	for _, grid := range multiStaticMap.Grid {
 		for _, m := range grid.Maps {
+			if msg := m.Map.SizeError(); msg != "" {
+				services.GlobalMetrics.RecordError("multistaticmap", sizeErrorLabel(m.Map))
+				http.Error(w, msg, http.StatusBadRequest)
+				return
+			}
 			mapsToGenerate = append(mapsToGenerate, m.Map)
 		}
 	}

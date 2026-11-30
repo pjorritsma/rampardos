@@ -1,10 +1,13 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -193,6 +196,82 @@ func TestFailedLoginsAreRateLimited(t *testing.T) {
 	a.Login(rec, loginRequest("admin", "secret", "", "10.0.0.2"))
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("after window: status = %d", rec.Code)
+	}
+}
+
+// Parallel guesses from one IP must not all pass the limit check before
+// any failure is counted: at most maxLoginFailures passwords are checked.
+func TestParallelFailedLoginsShareTheLimit(t *testing.T) {
+	// Not newTestAuth: its renderer records the last page in a shared
+	// variable, a data race under parallel logins.
+	a := NewAdminAuth(AdminAuthConfig{
+		Username:    "admin",
+		Password:    "secret",
+		SessionTTL:  time.Hour,
+		RenderLogin: func(w http.ResponseWriter, status int, _ LoginPageData) { w.WriteHeader(status) },
+	})
+	const n = 200
+	var wg sync.WaitGroup
+	var checked, limited atomic.Int32
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := httptest.NewRecorder()
+			a.Login(rec, loginRequest("admin", "nope", "", "10.0.0.9"))
+			switch rec.Code {
+			case http.StatusUnauthorized:
+				checked.Add(1)
+			case http.StatusTooManyRequests:
+				limited.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if checked.Load() != maxLoginFailures || limited.Load() != n-maxLoginFailures {
+		t.Fatalf("%d guesses checked, %d limited; want %d checked", checked.Load(), limited.Load(), maxLoginFailures)
+	}
+}
+
+// A client forging X-Forwarded-For gets a fresh IP per guess; the global
+// limit bounds guessing anyway.
+func TestGlobalLoginLimitBoundsForgedIPs(t *testing.T) {
+	a, clock, _ := newTestAuth(t)
+	for i := 0; i < maxGlobalLoginFailures; i++ {
+		rec := httptest.NewRecorder()
+		a.Login(rec, loginRequest("admin", "nope", "", fmt.Sprintf("10.1.%d.%d", i/256, i%256)))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("guess %d: status = %d, want 401", i, rec.Code)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	a.Login(rec, loginRequest("admin", "secret", "", "10.2.0.1"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("fresh IP after the global limit: status = %d, want 429", rec.Code)
+	}
+
+	clock.t = clock.t.Add(loginWindow)
+	rec = httptest.NewRecorder()
+	a.Login(rec, loginRequest("admin", "secret", "", "10.2.0.1"))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("after the window: status = %d", rec.Code)
+	}
+}
+
+// A correct login takes its reserved attempt back from the global count,
+// so successful logins never use up the global limit.
+func TestSuccessfulLoginsDoNotSpendTheGlobalLimit(t *testing.T) {
+	a, _, _ := newTestAuth(t)
+	for i := 0; i < maxGlobalLoginFailures+10; i++ {
+		rec := httptest.NewRecorder()
+		a.Login(rec, loginRequest("admin", "secret", "", "10.3.0.1"))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("login %d: status = %d", i, rec.Code)
+		}
 	}
 }
 

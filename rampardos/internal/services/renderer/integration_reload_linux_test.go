@@ -100,6 +100,78 @@ func TestReloadStylesFollowsDatasetSwitch(t *testing.T) {
 	}
 }
 
+// TestReloadOpensTileProviderAfterStartWithoutDataset: a fresh install
+// starts with no mbtiles, so the tile store cannot open. Once a dataset
+// is activated, the reload must open it; before, the renderer stayed on
+// the native mbtiles path until a restart.
+func TestReloadOpensTileProviderAfterStartWithoutDataset(t *testing.T) {
+	dir := t.TempDir()
+	ds := filepath.Join(dir, "a.mbtiles")
+	writeSingleTileMbtiles(t, ds, "water")
+	link := filepath.Join(dir, "Combined.mbtiles") // not there yet
+
+	styleDir := filepath.Join(dir, "ds")
+	if err := os.MkdirAll(styleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	style := `{"version":8,"sources":{"v":{"type":"vector","url":"mbtiles://x"}},"layers":[
+		{"id":"bg","type":"background","paint":{"background-color":"#ffffff"}},
+		{"id":"water","type":"fill","source":"v","source-layer":"water","paint":{"fill-color":"#0000ff"}}]}`
+	if err := os.WriteFile(filepath.Join(styleDir, "style.json"), []byte(style), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ri, err := NewGoPoolRenderer(Config{
+		PoolSize:       1,
+		StylePoolSize:  1,
+		RenderTimeout:  15 * time.Second,
+		StartupTimeout: 30 * time.Second,
+		StylesDir:      dir,
+		FontsDir:       dir,
+		MbtilesFile:    link,
+		DiscoverStyles: func() ([]string, error) { return []string{"ds"}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ri.Close()
+	r := ri.(*GoPoolRenderer)
+	r.mu.RLock()
+	startStore := r.store
+	r.mu.RUnlock()
+	if startStore != nil {
+		t.Fatal("tile store open without a dataset")
+	}
+
+	if err := os.Symlink(ds, link); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := r.ReloadStyles(ctx); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	r.mu.RLock()
+	store, ambient := r.store, r.ambientCacheBytes
+	r.mu.RUnlock()
+	if store == nil {
+		t.Fatal("tile provider still off after a reload found a dataset")
+	}
+	if ambient != 0 {
+		t.Fatalf("ambient cache = %d bytes, want 0 with the provider active", ambient)
+	}
+
+	img, err := r.RenderViewportImage(ctx, ViewportRequest{
+		StyleID: "ds", Latitude: 0, Longitude: 0, Zoom: 1, Width: 64, Height: 64, Scale: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := img.NRGBAAt(32, 32), (color.NRGBA{0, 0, 255, 255}); got != want {
+		t.Fatalf("centre pixel %v, want the dataset's water %v", got, want)
+	}
+}
+
 // writeSingleTileMbtiles writes an mbtiles whose only tile, z0/0/0, holds
 // one polygon on the named layer covering the whole tile.
 func writeSingleTileMbtiles(t *testing.T, path, layer string) {

@@ -132,11 +132,15 @@ func (m *TileCacheManager) StartScan() error {
 // StartPurge deletes every cached tile of one style in the background.
 // style may be otherStyle to remove files no installed style owns.
 func (m *TileCacheManager) StartPurge(style string) error {
+	// The IDs are read once and the purge uses this same list: a second
+	// lookup in the background could fail after the check below passed,
+	// and with no IDs every file counts as unknown.
+	ids := m.sortedIDs()
 	if style != otherStyle {
 		if _, err := SanitizeName(style); err != nil {
 			return err
 		}
-	} else if len(m.styleIDs()) == 0 {
+	} else if len(ids) == 0 {
 		// With no styles known every file counts as unknown; refuse
 		// rather than empty the whole cache on a failed style lookup.
 		return errors.New("no styles are known, refusing to purge unknown files")
@@ -145,7 +149,7 @@ func (m *TileCacheManager) StartPurge(style string) error {
 		return err
 	}
 	go func() {
-		res, err := m.purge(style)
+		res, err := m.purge(style, ids)
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.status.Running = false
@@ -250,8 +254,9 @@ func (m *TileCacheManager) scan() ([]TileCacheStyleUsage, error) {
 	return out, nil
 }
 
-func (m *TileCacheManager) purge(style string) (*TilePurgeResult, error) {
-	ids := m.sortedIDs()
+// purge removes the files of style, attributed with ids (sorted longest
+// first) as StartPurge checked them.
+func (m *TileCacheManager) purge(style string, ids []string) (*TilePurgeResult, error) {
 	res := &TilePurgeResult{Style: style}
 	matches := func(name string) bool {
 		s, _ := styleOf(name, ids)

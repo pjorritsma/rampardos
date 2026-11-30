@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -99,8 +100,8 @@ func (h *TileJSONHandler) Get(w http.ResponseWriter, r *http.Request) {
 	scale := uint64(1)
 	if s := q.Get("scale"); s != "" {
 		scale, err = strconv.ParseUint(s, 10, 8)
-		if err != nil || scale < 1 {
-			http.Error(w, "Invalid scale parameter", http.StatusBadRequest)
+		if err != nil || scale < 1 || scale > models.MaxScale {
+			http.Error(w, fmt.Sprintf("Invalid scale parameter (1-%d)", models.MaxScale), http.StatusBadRequest)
 			return
 		}
 	}

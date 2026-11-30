@@ -133,8 +133,8 @@ func (r *SeedRequest) Validate() error {
 	if r.Scale == 0 {
 		r.Scale = 1
 	}
-	if r.Scale > 4 {
-		return errors.New("scale must be 1..4")
+	if r.Scale > models.MaxScale {
+		return fmt.Errorf("scale must be 1..%d", models.MaxScale)
 	}
 	if r.TileSize == 0 {
 		r.TileSize = 512

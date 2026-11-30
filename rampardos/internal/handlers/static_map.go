@@ -211,6 +211,15 @@ func (h *StaticMapHandler) GenerateStaticMap(ctx context.Context, staticMap mode
 	return r.img, r.cached, nil
 }
 
+// sizeErrorLabel is the error metric label for a map SizeError refused,
+// checked in the same order.
+func sizeErrorLabel(m models.StaticMap) string {
+	if m.Width > models.MaxStaticMapSide || m.Height > models.MaxStaticMapSide {
+		return "dimensions_too_large"
+	}
+	return "scale_too_large"
+}
+
 func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request, staticMap models.StaticMap) {
 	// Validate required fields
 	if math.IsNaN(staticMap.Zoom) || math.IsInf(staticMap.Zoom, 0) || staticMap.Zoom < 1 || staticMap.Zoom > 22 {
@@ -228,14 +237,9 @@ func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "Invalid dimensions", http.StatusBadRequest)
 		return
 	}
-	if staticMap.Width > 4096 || staticMap.Height > 4096 {
-		services.GlobalMetrics.RecordError("staticmap", "dimensions_too_large")
-		http.Error(w, "Dimensions too large (max 4096x4096)", http.StatusBadRequest)
-		return
-	}
-	if staticMap.Scale > 4 {
-		services.GlobalMetrics.RecordError("staticmap", "scale_too_large")
-		http.Error(w, "Scale too large (max 4)", http.StatusBadRequest)
+	if msg := staticMap.SizeError(); msg != "" {
+		services.GlobalMetrics.RecordError("staticmap", sizeErrorLabel(staticMap))
+		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
 	if staticMap.Style == "" {
@@ -631,7 +635,7 @@ func (h *StaticMapHandler) downloadMarkers(ctx context.Context, staticMap models
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			if err := services.DownloadFile(ctx, md.marker.URL, md.path, "", 0); err != nil {
+			if err := services.DownloadFile(ctx, md.marker.URL, md.path, "", services.AssetDownloadTimeout); err != nil {
 				if md.marker.FallbackURL == "" {
 					return
 				}
@@ -643,7 +647,7 @@ func (h *StaticMapHandler) downloadMarkers(ctx context.Context, staticMap models
 					h.statsController.MarkerServed(false, fallbackPath, fallbackDomain)
 					return
 				}
-				if err := services.DownloadFile(ctx, md.marker.FallbackURL, fallbackPath, "", 0); err == nil {
+				if err := services.DownloadFile(ctx, md.marker.FallbackURL, fallbackPath, "", services.AssetDownloadTimeout); err == nil {
 					h.statsController.MarkerServed(true, fallbackPath, fallbackDomain)
 				}
 			} else {

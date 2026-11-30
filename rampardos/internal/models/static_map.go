@@ -8,6 +8,28 @@ import (
 	"strings"
 )
 
+// MaxScale is the largest pixel ratio a request may ask for. The
+// renderer builds a worker pool per (style, scale) and renders scale²
+// times the pixels, so one request with an unbounded scale could ask
+// for a frame of gigabytes, and a sweep of scales for hundreds of pools.
+const MaxScale = 4
+
+// MaxStaticMapSide is the largest width or height, in logical pixels, of
+// a static map, alone or as a multistaticmap component.
+const MaxStaticMapSide = 4096
+
+// SizeError reports a static map too large to render (width, height or
+// scale), or "" when it is within the limits.
+func (s StaticMap) SizeError() string {
+	if s.Width > MaxStaticMapSide || s.Height > MaxStaticMapSide {
+		return fmt.Sprintf("Dimensions too large (max %dx%d)", MaxStaticMapSide, MaxStaticMapSide)
+	}
+	if s.Scale > MaxScale {
+		return fmt.Sprintf("Scale too large (max %d)", MaxScale)
+	}
+	return ""
+}
+
 // StaticMap represents a static map request
 type StaticMap struct {
 	Style     string       `json:"style"`

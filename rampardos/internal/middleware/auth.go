@@ -35,6 +35,13 @@ const (
 	// a client that forges it can pose as any number of IPs; the cap
 	// keeps that from growing the map without bound.
 	maxTrackedIPs = 4096
+
+	// Failed logins allowed from all clients together within
+	// loginWindow. A forged X-Forwarded-For gives every guess a fresh
+	// IP, so the per-IP limit alone does not bound guessing. Spent, it
+	// refuses password logins from everyone until the window ends;
+	// existing sessions keep working.
+	maxGlobalLoginFailures = 100
 )
 
 // LoginPageData is what the login page template receives.
@@ -123,17 +130,16 @@ func (a *AdminAuth) Middleware(next http.Handler) http.Handler {
 
 		if user, pass, ok := r.BasicAuth(); ok {
 			ip := clientIP(r)
-			if !a.limiter.allowed(ip) {
+			if !a.limiter.attempt(ip) {
 				recordAuthError(http.StatusTooManyRequests)
 				http.Error(w, "Too many failed logins, try again later.", http.StatusTooManyRequests)
 				return
 			}
 			if a.checkCredentials(user, pass) {
-				a.limiter.reset(ip)
+				a.limiter.succeeded(ip)
 				next.ServeHTTP(w, r)
 				return
 			}
-			a.limiter.fail(ip)
 			slog.Warn("Admin login failed", "ip", ip, "method", "basic")
 			// No WWW-Authenticate: a browser would answer with its
 			// own credentials dialog instead of the login page.
@@ -179,7 +185,7 @@ func (a *AdminAuth) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	if !a.limiter.allowed(ip) {
+	if !a.limiter.attempt(ip) {
 		recordAuthError(http.StatusTooManyRequests)
 		data.Error = "Too many failed attempts. Try again in a few minutes."
 		a.render(w, http.StatusTooManyRequests, data)
@@ -187,7 +193,6 @@ func (a *AdminAuth) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !a.checkCredentials(user, pass) {
-		a.limiter.fail(ip)
 		slog.Warn("Admin login failed", "ip", ip, "method", "form")
 		recordAuthError(http.StatusUnauthorized)
 		data.Error = "Invalid username or password."
@@ -195,7 +200,7 @@ func (a *AdminAuth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.limiter.reset(ip)
+	a.limiter.succeeded(ip)
 	token, err := a.sessions.create(a.ttl)
 	if err != nil {
 		slog.Error("Failed to create admin session", "error", err)
@@ -352,11 +357,19 @@ func (s *sessionStore) remove(token string) {
 	delete(s.sessions, token)
 }
 
-// loginLimiter counts failed logins per client IP in a fixed window.
+// loginLimiter counts failed logins per client IP, and from all clients
+// together, in fixed windows.
+//
+// An attempt is counted as a failure before the password is checked
+// (attempt) and taken back when it was right (succeeded). Checking the
+// limit first and counting a failure afterwards let parallel guesses all
+// pass the check before any of them was counted.
 type loginLimiter struct {
-	mu      sync.Mutex
-	entries map[string]*loginFailures
-	now     func() time.Time
+	mu          sync.Mutex
+	entries     map[string]*loginFailures
+	global      int // failures from all clients since globalStart
+	globalStart time.Time
+	now         func() time.Time
 }
 
 type loginFailures struct {
@@ -368,44 +381,58 @@ func newLoginLimiter(now func() time.Time) *loginLimiter {
 	return &loginLimiter{entries: make(map[string]*loginFailures), now: now}
 }
 
-func (l *loginLimiter) allowed(ip string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	e, ok := l.entries[ip]
-	if !ok {
-		return true
-	}
-	if l.now().Sub(e.start) >= loginWindow {
-		delete(l.entries, ip)
-		return true
-	}
-	return e.count < maxLoginFailures
-}
-
-func (l *loginLimiter) fail(ip string) {
+// attempt reserves one login attempt for ip, counted as a failure until
+// succeeded takes it back. It reports false when ip, or all clients
+// together, have no attempts left in the current window.
+func (l *loginLimiter) attempt(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	if now.Sub(l.globalStart) >= loginWindow {
+		l.global, l.globalStart = 0, now
+	}
+	if l.global >= maxGlobalLoginFailures {
+		return false
+	}
 	e, ok := l.entries[ip]
-	if ok && now.Sub(e.start) < loginWindow {
+	if ok && now.Sub(e.start) >= loginWindow {
+		delete(l.entries, ip)
+		ok = false
+	}
+	switch {
+	case ok:
+		if e.count >= maxLoginFailures {
+			return false
+		}
 		e.count++
-		return
+	case len(l.entries) < maxTrackedIPs || l.pruneLocked(now):
+		l.entries[ip] = &loginFailures{count: 1, start: now}
+	default:
+		// Map full of live entries (see maxTrackedIPs): this attempt
+		// counts only against the global limit.
 	}
-	if !ok && len(l.entries) >= maxTrackedIPs {
-		for k, old := range l.entries {
-			if now.Sub(old.start) >= loginWindow {
-				delete(l.entries, k)
-			}
-		}
-		if len(l.entries) >= maxTrackedIPs {
-			return // bound memory; see maxTrackedIPs
-		}
-	}
-	l.entries[ip] = &loginFailures{count: 1, start: now}
+	l.global++
+	return true
 }
 
-func (l *loginLimiter) reset(ip string) {
+// pruneLocked drops expired entries and reports whether there is room
+// for another.
+func (l *loginLimiter) pruneLocked(now time.Time) bool {
+	for k, e := range l.entries {
+		if now.Sub(e.start) >= loginWindow {
+			delete(l.entries, k)
+		}
+	}
+	return len(l.entries) < maxTrackedIPs
+}
+
+// succeeded clears ip's failures after a correct login and takes back
+// the attempt reserved for it from the global count.
+func (l *loginLimiter) succeeded(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.entries, ip)
+	if l.global > 0 {
+		l.global--
+	}
 }

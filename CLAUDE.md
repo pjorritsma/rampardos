@@ -46,6 +46,13 @@ visible in the code.
   (`tileCachePath`). Static maps only stitch 512 tiles, so the parsers
   never see a suffixed name — keep it that way or teach them the
   suffix.
+- **Scale is capped at `models.MaxScale` (4)** in every handler that
+  takes one (`/tile`, TileJSON, staticmap, each multistaticmap
+  component, seeding), with `getOrCreatePool` as the backstop: each
+  scale is its own pool rendering scale² the pixels, and `/tile` at 255
+  asked for a ~68 GB frame. Multistaticmap components skip the
+  staticmap handler's validation, so the multi handler checks
+  `StaticMap.SizeError` itself.
 - Regression hotspot. `77e68a8` reverted a scale>1 viewport bypass;
   `3f345cd` added per-scale pools. Exercise scale=1 **and** scale=2
   whenever you touch viewport/tile math.
@@ -161,6 +168,12 @@ visible in the code.
 - Dataset activate/combine retargets the mbtiles symlink; ReloadStyles
   reopens the store, drops the tile LRU, and rebuilds the inline
   TileJSON before re-preparing styles.
+- A server started without a dataset (fresh install) has no store, so
+  ReloadStyles opens one once the dataset is there; otherwise it stayed
+  on the native path until a restart. `store` and `ambientCacheBytes`
+  can therefore change after construction: read them under `mu`. They
+  change only together with `gen`, so `loadPool` takes them at its gen
+  check (`TestReloadOpensTileProviderAfterStartWithoutDataset`).
 
 ## Cache intent: nocache, TTL, owned
 
@@ -242,6 +255,11 @@ visible in the code.
   generation. A leader's client disconnect must not abort the render
   for followers that are still subscribed. Any new `sfg.Do` site must
   follow this pattern.
+- `WithoutCancel` also drops the deadline, so anything blocking inside
+  must bound itself. Tile and marker downloads pass
+  `services.AssetDownloadTimeout` to `DownloadFile` (the download
+  client bounds only response headers): an upstream stalling mid-body
+  held the tile's key, every waiter and any seed job forever.
 
 ## ReloadStyles
 
@@ -295,6 +313,13 @@ visible in the code.
 - Sessions are in memory (`sessionStore`), so logout really revokes and
   a restart signs everyone out. Form and Basic logins share one
   per-IP failure limit, keyed on RealIP's address.
+- `loginLimiter.attempt` counts an attempt as a failure *before* the
+  password check and `succeeded` takes it back: checking first and
+  counting after let parallel guesses all pass. RealIP trusts
+  X-Forwarded-For, so a forger gets a fresh IP per guess; the global
+  limit (`maxGlobalLoginFailures` per window) bounds that, at the cost
+  that a flood blocks password logins for everyone until the window
+  ends (sessions keep working).
 
 ## Tile admin (map, tile cache, seeding)
 
@@ -303,7 +328,9 @@ visible in the code.
   `z-x-y-scale[-size].format` suffix: IDs may contain `-`, so splitting
   the name is ambiguous. Files no installed style owns are "unknown";
   purging those is refused when no styles are known, or a failed style
-  lookup would empty the whole cache. A purge also drops the style's
+  lookup would empty the whole cache. The purge uses the ID list
+  `StartPurge` checked, never a second lookup, which could fail after
+  the check passed. A purge also drops the style's
   entries from `GlobalTileImageCache`, or stitching keeps serving them.
 - Seeding goes through `TileHandler.GenerateTile`, so seeded tiles land
   under the same name `/tile` serves. Zooms in a seed request are
