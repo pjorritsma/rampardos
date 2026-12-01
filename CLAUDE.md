@@ -52,7 +52,15 @@ visible in the code.
   scale is its own pool rendering scale² the pixels, and `/tile` at 255
   asked for a ~68 GB frame. Multistaticmap components skip the
   staticmap handler's validation, so the multi handler checks
-  `StaticMap.SizeError` itself.
+  `StaticMap.SizeError` itself, plus a total: at most
+  `maxMultiComponents` maps and `maxMultiPixels` rendered pixels
+  together (one maximal staticmap), since eight maximal components
+  asked for ~8 GiB.
+- `/tile` refuses z outside 0..22 and x/y outside 0..2^z-1: each
+  out-of-pyramid request rendered and cached a junk file the tile cache
+  page can't attribute to a style. The tile store's `parseTileURL`
+  range-checks the same way, which also keeps `tileKey` (29-bit x/y)
+  collision-free.
 - Regression hotspot. `77e68a8` reverted a scale>1 viewport bypass;
   `3f345cd` added per-scale pools. Exercise scale=1 **and** scale=2
   whenever you touch viewport/tile math.
@@ -260,6 +268,10 @@ visible in the code.
   `services.AssetDownloadTimeout` to `DownloadFile` (the download
   client bounds only response headers): an upstream stalling mid-body
   held the tile's key, every waiter and any seed job forever.
+- For the same reason `acquireGlobal` bounds the wait for a global
+  render slot by the render timeout, as `dispatch` bounds the wait for
+  a worker: with every slot busy, detached renders queued forever
+  instead of failing with a deadline error (504).
 
 ## ReloadStyles
 
@@ -289,6 +301,12 @@ visible in the code.
   `done`, which stops the workers and makes `dispatch` return
   `errPoolClosed` for a render no worker took, and
   `renderViewportImage` retries it on the replacement pool.
+- A reload that runs out of time has already moved the store and `gen`
+  to the new dataset, so it swaps in the pools it built and **drops**
+  the ones it didn't reach (only if still the pool it started with);
+  `getOrCreatePool` rebuilds them from the current config. Returning
+  with the old pools installed left them rendering the old dataset's
+  tiles (`TestReloadOutOfTimeDropsUnbuiltPools`).
 - `style.prepared.json` must be written via `fileutil.AtomicWriteFile`
   (tempfile + rename). Workers spawned by one `loadPool` read this
   file; plain `os.WriteFile`'s truncate window exposes a zero-length

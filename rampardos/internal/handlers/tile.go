@@ -43,6 +43,10 @@ type TileResult struct {
 	Cached bool
 }
 
+// maxTileZoom is the deepest /tile zoom served, as for static maps and
+// seeding.
+const maxTileZoom = 22
+
 // Get handles GET /tile/:style/:z/:x/:y/:scale/:format[?tileSize=256|512]
 func (h *TileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	style := chi.URLParam(r, "style")
@@ -62,24 +66,28 @@ func (h *TileHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Coordinates outside the tile pyramid would each render and cache a
+	// junk tile, under a name the tile cache page cannot attribute to the
+	// style, so a crawler could fill the disk with them.
 	z, err := strconv.Atoi(zStr)
-	if err != nil {
+	if err != nil || z < 0 || z > maxTileZoom {
 		services.GlobalMetrics.RecordValidationError("tile", "z")
-		http.Error(w, "Invalid z parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid z parameter (0-%d)", maxTileZoom), http.StatusBadRequest)
 		return
 	}
+	last := 1<<z - 1
 
 	x, err := strconv.Atoi(xStr)
-	if err != nil {
+	if err != nil || x < 0 || x > last {
 		services.GlobalMetrics.RecordValidationError("tile", "x")
-		http.Error(w, "Invalid x parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid x parameter (0-%d at z%d)", last, z), http.StatusBadRequest)
 		return
 	}
 
 	y, err := strconv.Atoi(yStr)
-	if err != nil {
+	if err != nil || y < 0 || y > last {
 		services.GlobalMetrics.RecordValidationError("tile", "y")
-		http.Error(w, "Invalid y parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid y parameter (0-%d at z%d)", last, z), http.StatusBadRequest)
 		return
 	}
 

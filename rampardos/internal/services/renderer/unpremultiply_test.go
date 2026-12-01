@@ -25,3 +25,14 @@ func TestUnpremultiplyRGBAInPlace(t *testing.T) {
 		t.Errorf("got %v, want %v", pix, want)
 	}
 }
+
+// A channel above its alpha must clamp to 255, not wrap: (11*255+5)/10
+// is 281, which a byte conversion turned into 25, a dark speck on what
+// should be a near-white anti-aliased edge.
+func TestUnpremultiplyClampsChannelsAboveAlpha(t *testing.T) {
+	pix := []byte{11, 10, 200, 10}
+	unpremultiplyRGBA(pix)
+	if want := []byte{255, 255, 255, 10}; !bytes.Equal(pix, want) {
+		t.Errorf("got %v, want %v", pix, want)
+	}
+}

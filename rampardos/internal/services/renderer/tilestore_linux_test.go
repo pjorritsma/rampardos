@@ -3,8 +3,10 @@ package renderer
 import (
 	"bytes"
 	"database/sql"
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/klauspost/compress/gzip"
@@ -249,6 +251,13 @@ func TestParseTileURL(t *testing.T) {
 		{tileURLPrefix + "14/8190.pbf", 0, 0, 0, false},
 		{tileURLPrefix + "a/b/c.pbf", 0, 0, 0, false},
 		{tileURLPrefix + "99/0/0.pbf", 0, 0, 0, false},
+		// Outside the zoom's pyramid. z0/x=2^29 also packed to the same
+		// LRU key as z1/0/0 and was served that tile.
+		{tileURLPrefix + "0/536870912/0.pbf", 0, 0, 0, false},
+		{tileURLPrefix + "0/1/0.pbf", 0, 0, 0, false},
+		{tileURLPrefix + "5/0/32.pbf", 0, 0, 0, false},
+		{tileURLPrefix + "30/0/0.pbf", 0, 0, 0, false},
+		{tileURLPrefix + "5/31/31.pbf", 5, 31, 31, true},
 		{"https://tiles.example/14/8190/5447.pbf", 0, 0, 0, false},
 	}
 	for _, c := range cases {
@@ -355,5 +364,41 @@ func TestTileStoreReopenWithUnusableMetadataKeepsPreviousDataset(t *testing.T) {
 	got, found, err := s.Get(2, 1, 1)
 	if err != nil || !found || !bytes.Equal(got, want) {
 		t.Fatalf("Get after the refused Reopen = %q found=%v err=%v, want the previous dataset's tile", got, found, err)
+	}
+}
+
+// The gzip trailer's ISIZE presized the output buffer unchecked: a
+// corrupt one claimed up to 4 GiB. A tile is refused past maxTileBytes.
+func TestGunzipTileDistrustsTheSizeTrailer(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write([]byte("small tile")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	blob := gz.Bytes()
+	binary.LittleEndian.PutUint32(blob[len(blob)-4:], 0xFFFFFFF0) // lying ISIZE
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _ = gunzipTile(blob) // the CRC/size check may fail; it must not allocate 4 GiB
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 2*maxTilePrealloc {
+		t.Fatalf("gunzip allocated %d bytes for a 10-byte tile", grew)
+	}
+
+	// A tile that really decompresses past the limit is refused.
+	gz.Reset()
+	zw = gzip.NewWriter(&gz)
+	if _, err := zw.Write(make([]byte, maxTileBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gunzipTile(gz.Bytes()); err == nil {
+		t.Fatal("accepted a tile past maxTileBytes")
 	}
 }

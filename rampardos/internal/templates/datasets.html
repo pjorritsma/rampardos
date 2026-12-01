@@ -28,7 +28,8 @@
     function deleteDataset(btn, name) {
         showConfirm({
             title: 'Delete dataset',
-            message: 'Delete dataset "' + name + '"? The file is removed from disk and the remaining datasets are recombined.',
+            // Deleting recombines nothing: say what really happens.
+            message: 'Delete dataset "' + name + '"? The file is removed from disk. If it is the active dataset, local styles have no data until you activate another; a combined tile source keeps its tiles until you combine again.',
             confirmLabel: 'Delete'
         }, function() {
             setBusy(btn, true);

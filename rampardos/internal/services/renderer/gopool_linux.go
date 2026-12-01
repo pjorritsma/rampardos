@@ -67,6 +67,10 @@ type GoPoolRenderer struct {
 	// budget; negative leaves mbgl's default.
 	ambientCacheBytes int64
 
+	// slotTimeout bounds the wait for a global render slot (the render
+	// timeout; see acquireGlobal).
+	slotTimeout time.Duration
+
 	mu     sync.RWMutex
 	pools  map[string]*goStylePool
 	closed bool // guarded by mu; set by Close
@@ -167,6 +171,7 @@ func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 		device:            device,
 		cfg:               cfg,
 		sem:               semaphore.NewWeighted(int64(cfg.PoolSize)),
+		slotTimeout:       cfg.RenderTimeout,
 		store:             store,
 		ambientCacheBytes: ambientCacheBytes,
 		pools:             make(map[string]*goStylePool),
@@ -220,10 +225,20 @@ func ambientCacheFor(provider bool) int64 {
 	return -1
 }
 
+// acquireGlobal takes a global render slot. The wait is bounded by the
+// render timeout, as dispatch's wait for a worker is: tile and static-map
+// renders run on a context without a deadline (singleflight,
+// WithoutCancel), so with every slot busy they would otherwise queue
+// forever instead of failing with a deadline error (a 504).
 func (r *GoPoolRenderer) acquireGlobal(ctx context.Context) error {
 	start := time.Now()
+	if r.slotTimeout > 0 { // always set by NewGoPoolRenderer
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.slotTimeout)
+		defer cancel()
+	}
 	if err := r.sem.Acquire(ctx, 1); err != nil {
-		return err
+		return fmt.Errorf("renderer: no render slot free within %s: %w", r.slotTimeout, err)
 	}
 	if services.GlobalMetrics != nil {
 		services.GlobalMetrics.RecordRendererGlobalAcquire(time.Since(start).Seconds())
@@ -559,19 +574,24 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 	r.gen++
 	rcfg, gen := r.cfg, r.gen
 	keys := make([]string, 0, len(r.pools))
-	for key := range r.pools {
+	prevPools := make(map[string]*goStylePool, len(r.pools))
+	for key, p := range r.pools {
 		keys = append(keys, key)
+		prevPools[key] = p
 	}
 	r.mu.Unlock()
 
 	built := make(map[string]*goStylePool, len(keys))
-	var removed []string
-	for _, key := range keys {
+	var removed, unbuilt []string
+	for i, key := range keys {
 		if ctx.Err() != nil {
-			for _, p := range built {
-				p.close()
-			}
-			return ctx.Err()
+			// The store and gen have already moved to the new dataset, so
+			// the pools not rebuilt yet must not keep serving: they hold
+			// tiles of the old one. Swap in what was built and drop the
+			// rest; getOrCreatePool rebuilds them from the current config.
+			unbuilt = keys[i:]
+			slog.Warn("Reload: ran out of time; dropping the pools not rebuilt yet", "dropped", len(unbuilt), "error", ctx.Err())
+			break
 		}
 		styleID, ratio := parsePoolKey(key)
 		pool, err := r.loadPool(rcfg, gen, styleID, ratio)
@@ -616,11 +636,22 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 			delete(r.pools, key)
 		}
 	}
+	// An unbuilt key may already hold a pool getOrCreatePool built from
+	// the new config meanwhile; drop only the pool the reload started with.
+	for _, key := range unbuilt {
+		if prev, ok := r.pools[key]; ok && prev == prevPools[key] {
+			old = append(old, prev)
+			delete(r.pools, key)
+		}
+	}
 	r.mu.Unlock()
 
 	// Closing waits for each old worker's in-flight render to finish.
 	for _, p := range old {
 		p.close()
+	}
+	if unbuilt != nil {
+		return ctx.Err()
 	}
 	return nil
 }
