@@ -60,6 +60,64 @@ func TestMultiStaticMapRefusesOversizedComponent(t *testing.T) {
 	}
 }
 
+// The format lands in Path()/BasePath(), which ?pregenerate=true hands
+// to AtomicWriteFile (MkdirAll + create + rename). An unsupported value
+// must be refused before any path is built, so a caller cannot steer
+// that write with path separators. EncodeImage falls back to PNG for an
+// extension it does not know, so nothing downstream refuses it first.
+func TestStaticMapRefusesUnsupportedFormat(t *testing.T) {
+	fake := &renderer.Fake{}
+	h := NewStaticMapHandler(fake, nil, newTestStatsController(), nil)
+
+	for name, format := range map[string]string{
+		"traversal": "png/../../../etc/cron.d/x",
+		"separator": "png/x",
+		"unknown":   "tiff",
+	} {
+		rec := httptest.NewRecorder()
+		url := "/staticmap?style=basic&latitude=1&longitude=1&zoom=10" +
+			"&width=100&height=100&scale=1&pregenerate=true&format=" + format
+		h.Get(rec, httptest.NewRequest(http.MethodGet, url, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s (%q): status %d, want 400", name, format, rec.Code)
+		}
+	}
+	if calls := fake.Snapshot(); len(calls) != 0 {
+		t.Fatalf("renderer called %d times for refused formats", len(calls))
+	}
+
+	// The supported set still passes this check.
+	for _, format := range []string{"png", "jpg", "jpeg", "webp"} {
+		m := models.ImageFormat(format)
+		if msg := (models.StaticMap{Format: &m}).FormatError(); msg != "" {
+			t.Errorf("format %q refused: %s", format, msg)
+		}
+	}
+	// No format at all means the server default, not a rejection.
+	if msg := (models.StaticMap{}).FormatError(); msg != "" {
+		t.Errorf("absent format refused: %s", msg)
+	}
+}
+
+// Components skip the staticmap handler, and each has a Path() of its
+// own, so the multi handler checks their formats itself.
+func TestMultiStaticMapRefusesUnsupportedFormat(t *testing.T) {
+	h := NewMultiStaticMapHandler(nil, newTestStatsController())
+	component := `{"style":"basic","latitude":1,"longitude":1,"zoom":10,` +
+		`"width":100,"height":100,"scale":1,"format":"png/../../../etc/cron.d/x"}`
+
+	for name, body := range map[string]string{
+		"component": `{"grid":[{"direction":"first","maps":[{"direction":"first","map":` + component + `}]}]}`,
+		"composite": `{"format":"png/../../../etc/cron.d/x","grid":[]}`,
+	} {
+		rec := httptest.NewRecorder()
+		h.Post(rec, httptest.NewRequest(http.MethodPost, "/multistaticmap", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, rec.Code)
+		}
+	}
+}
+
 func TestStaticMapSizeError(t *testing.T) {
 	ok := models.StaticMap{Width: 4096, Height: 4096, Scale: models.MaxScale}
 	if msg := ok.SizeError(); msg != "" {

@@ -18,6 +18,24 @@ const MaxScale = 4
 // a static map, alone or as a multistaticmap component.
 const MaxStaticMapSide = 4096
 
+// FormatError reports a format this server will not serve, or "" when
+// the request carries none or a supported one.
+//
+// The format is not only an encoder choice: Path() and BasePath()
+// interpolate it into a filesystem path, which handlePregenerateResponseBytes
+// hands to AtomicWriteFile (MkdirAll + create + rename) for
+// ?pregenerate=true. An unchecked value is therefore caller-controlled
+// input inside a path on a public, unauthenticated endpoint, and
+// EncodeImage falls back to PNG for an extension it doesn't know, so
+// nothing downstream refuses it first. /tile has always checked
+// IsValid(); the staticmap paths now check the same way.
+func (s StaticMap) FormatError() string {
+	if s.Format == nil || s.Format.IsValid() {
+		return ""
+	}
+	return "Invalid format (png, jpg, jpeg or webp)"
+}
+
 // SizeError reports a static map too large to render (width, height or
 // scale), or "" when it is within the limits.
 func (s StaticMap) SizeError() string {

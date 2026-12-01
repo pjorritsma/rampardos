@@ -237,6 +237,11 @@ func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "Invalid dimensions", http.StatusBadRequest)
 		return
 	}
+	if msg := staticMap.FormatError(); msg != "" {
+		services.GlobalMetrics.RecordValidationError("staticmap", "format")
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
 	if msg := staticMap.SizeError(); msg != "" {
 		services.GlobalMetrics.RecordError("staticmap", sizeErrorLabel(staticMap))
 		http.Error(w, msg, http.StatusBadRequest)
