@@ -143,13 +143,30 @@ func tileCachePath(style string, z, x, y int, scale uint8, format models.ImageFo
 // tileSize is renderer.TileSizePx or renderer.SmallTileSizePx; only
 // local styles honour the latter.
 func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) (*TileResult, error) {
+	return h.generateTile(ctx, style, z, x, y, scale, format, tileSize, true)
+}
+
+// SeedTile is GenerateTile for the tile seeder: the tile lands under the
+// same cache name, but it is not counted as served traffic. A 200k-tile
+// seed otherwise raised the dashboard's tile count by 200k, swung the
+// hit ratios and drew a fake spike in the tile-generate metrics. A tile
+// already cached is still touched, so the cache cleaner keeps it.
+func (h *TileHandler) SeedTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) (*TileResult, error) {
+	return h.generateTile(ctx, style, z, x, y, scale, format, tileSize, false)
+}
+
+func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int, served bool) (*TileResult, error) {
 	tileSize = renderer.NormalizeTileSize(tileSize)
 	path := tileCachePath(style, z, x, y, scale, format, tileSize)
 
 	start := time.Now()
 	if _, err := os.Stat(path); err == nil {
-		h.statsController.TileServed(false, path, style)
-		services.GlobalMetrics.RecordTileGenerate(style, services.TileSourceCache, time.Since(start).Seconds())
+		if served {
+			h.statsController.TileServed(false, path, style)
+			services.GlobalMetrics.RecordTileGenerate(style, services.TileSourceCache, time.Since(start).Seconds())
+		} else {
+			h.statsController.TileSeeded(path)
+		}
 		return &TileResult{Path: path, Cached: true}, nil
 	}
 
@@ -203,7 +220,7 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 		}
 		return nil, fileutil.AtomicWriteFile(path, encoded, 0o644)
 	})
-	if sfSource != "" {
+	if sfSource != "" && served {
 		services.GlobalMetrics.RecordTileGenerate(style, sfSource, time.Since(sfStart).Seconds())
 	}
 
@@ -211,7 +228,9 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 		return nil, fmt.Errorf("failed to generate tile %s/%d/%d/%d: %w", style, z, x, y, err)
 	}
 
-	h.statsController.TileServed(true, path, style)
+	if served {
+		h.statsController.TileServed(true, path, style)
+	}
 	return &TileResult{Path: path, Cached: false}, nil
 }
 

@@ -40,7 +40,7 @@ func NewTilesAdminHandler(datasets *services.DatasetsController, styles *service
 		return ids
 	}
 	generate := func(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) (bool, error) {
-		res, err := tiles.GenerateTile(ctx, style, z, x, y, scale, format, tileSize)
+		res, err := tiles.SeedTile(ctx, style, z, x, y, scale, format, tileSize)
 		if err != nil {
 			return false, err
 		}

@@ -345,8 +345,8 @@ func main() {
 			// Admin API
 			r.Route("/api", func(r chi.Router) {
 				// Datasets
-				r.Get("/datasets/add", datasetsHandler.Download)  // WebSocket
-				r.Get("/datasets/delete", datasetsHandler.Delete) // WebSocket
+				r.Post("/datasets/download", datasetsHandler.Download)
+				r.Delete("/datasets/{name}", datasetsHandler.Delete)
 				r.Post("/datasets/add", datasetsHandler.Add)
 				r.Get("/datasets/downloads", datasetsHandler.GetDownloadStatus)
 				r.Post("/datasets/downloads/{name}/clear", datasetsHandler.ClearDownload)

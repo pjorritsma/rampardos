@@ -46,7 +46,7 @@ After it finishes:
 
 The setup script deliberately does not handle the mbtiles step itself:
 MapTiler URLs are short-lived and single-use, and the admin UI's
-WebSocket downloader handles progress reporting + activation more
+background downloader handles progress reporting + activation more
 robustly than `curl` in a shell script.
 
 ### Overrides
@@ -240,7 +240,7 @@ attribution. Behind a reverse proxy that rewrites the host, set
 ### Admin dashboard
 
 Gated by `ADMIN_USERNAME` / `ADMIN_PASSWORD`. UI under `/admin/...`,
-JSON / WebSocket API under `/admin/api/...`. Full route table:
+JSON API under `/admin/api/...`. Full route table:
 `rampardos/cmd/server/main.go`.
 
 Browsers sign in at `/admin/login` and get a session cookie that lasts

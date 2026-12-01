@@ -7,7 +7,6 @@ require (
 	github.com/fogleman/gg v1.3.0
 	github.com/gen2brain/webp v0.5.5
 	github.com/go-chi/chi/v5 v5.2.3
-	github.com/gorilla/websocket v1.5.3
 	github.com/grafana/pyroscope-go v1.2.7
 	github.com/klauspost/compress v1.18.2
 	github.com/mattn/go-sqlite3 v1.14.50

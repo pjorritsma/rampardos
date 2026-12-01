@@ -2,8 +2,6 @@
 
 {{define "scripts"}}
 <script>
-    var ws;
-    
     function fillOpenFreeMap() {
         var url = '{{.OpenFreeMapURL}}';
         var match = url.match(/\/(\d{8})_/);
@@ -22,37 +20,24 @@
             return false;
         }
         
-        $('#status').text('Connecting...');
+        $('#status').text('Starting…');
         $('#submit').prop('disabled', true);
-        
-        var protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(protocol + '//' + window.location.host + '/admin/api/datasets/add');
-        
-        ws.onopen = function() {
-            $('#status').text('Downloading...');
-            ws.send(name + ';' + url);
-        };
-        
-        ws.onmessage = function(event) {
-            if (event.data === 'started') {
-                $('#status').empty().append($('<span class="text-success">').text('Download started in the background'));
-                setTimeout(function() {
-                    window.location = '/admin/datasets';
-                }, 1500);
-            } else if (event.data.startsWith('error:')) {
-                $('#status').text('Error: ' + event.data.substring(6));
-                $('#submit').prop('disabled', false);
-            } else {
-                $('#status').text('Error: ' + event.data);
-                $('#submit').prop('disabled', false);
-            }
-        };
-        
-        ws.onerror = function() {
-            $('#status').text('Connection error');
+
+        $.ajax({
+            url: '/admin/api/datasets/download',
+            type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify({ name: name, url: url })
+        }).done(function() {
+            $('#status').empty().append($('<span class="text-success">').text('Download started in the background'));
+            setTimeout(function() {
+                window.location = '/admin/datasets';
+            }, 1500);
+        }).fail(function(xhr) {
+            $('#status').text('Error: ' + xhrError(xhr));
             $('#submit').prop('disabled', false);
-        };
-        
+        });
+
         return false;
     }
 </script>

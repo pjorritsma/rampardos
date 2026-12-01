@@ -246,3 +246,39 @@ func TestReadMBTilesInfo(t *testing.T) {
 		t.Fatalf("info = %+v", info)
 	}
 }
+
+// GetDatasetInfo serves from a cache: a caller changing its result must
+// not change what the next caller gets (TileJSON, coverage, seeding).
+func TestGetDatasetInfoReturnsIndependentCopies(t *testing.T) {
+	dc := NewDatasetsController(t.TempDir(), func() error { return nil })
+	path := filepath.Join(dc.GetListFolder(), "nl.mbtiles")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE metadata (name TEXT, value TEXT);
+		INSERT INTO metadata VALUES ('minzoom','0'),('maxzoom','14'),('bounds','3.2,50.7,7.3,53.6'),
+		('center','5.3,52.1,7'),('json','{"vector_layers":[{"id":"water"}]}');`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ { // first read fills the cache, second is served from it
+		info, err := dc.GetDatasetInfo("nl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Bounds[0] != 3.2 || info.Center[0] != 5.3 || *info.MaxZoom != 14 || *info.MinZoom != 0 || info.VectorLayers[0] != "water" {
+			t.Fatalf("read %d sees an earlier caller's changes: %+v", i, info)
+		}
+		info.Bounds[0], info.Center[0], *info.MaxZoom, *info.MinZoom, info.VectorLayers[0] = 0, 0, 99, 99, "changed"
+	}
+	info, err := dc.GetDatasetInfo("nl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Bounds[0] != 3.2 || *info.MaxZoom != 14 || info.VectorLayers[0] != "water" {
+		t.Fatalf("cached info changed by callers: %+v", info)
+	}
+}

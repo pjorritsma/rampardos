@@ -14,24 +14,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/gorilla/websocket"
 	"github.com/lenisko/rampardos/internal/services"
 	"github.com/lenisko/rampardos/internal/services/renderer"
 )
-
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			return true
-		}
-		u, err := url.Parse(origin)
-		if err != nil {
-			return false
-		}
-		return strings.EqualFold(u.Host, r.Host)
-	},
-}
 
 // DatasetsHandler handles dataset-related requests
 type DatasetsHandler struct {
@@ -62,53 +47,46 @@ func NewDatasetsHandler(datasetsController *services.DatasetsController, r rende
 	return h
 }
 
-// Download handles WebSocket /admin/api/datasets/add (download from URL)
+// DownloadRequest is the body of POST /admin/api/datasets/download.
+type DownloadRequest struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// Download handles POST /admin/api/datasets/download: it starts a
+// background download of an .mbtiles URL into the dataset list. Progress
+// comes from GET /admin/api/datasets/downloads.
+//
+// A POST, not a WebSocket: a WebSocket opens with a GET, which
+// CrossOriginProtection never checks, and this starts a download of up
+// to a planet extract.
 func (h *DatasetsHandler) Download(w http.ResponseWriter, r *http.Request) {
-	conn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		slog.Error("WebSocket upgrade failed", "error", err)
+	var req DownloadRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	defer conn.Close()
-
-	for {
-		_, message, err := conn.ReadMessage()
-		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				slog.Error("WebSocket read error", "error", err)
-			}
-			break
-		}
-
-		text := string(message)
-		parts := strings.SplitN(text, ";", 2)
-		if len(parts) != 2 {
-			conn.WriteMessage(websocket.TextMessage, []byte("error:Invalid URL"))
-			continue
-		}
-
-		name := parts[0]
-		url := parts[1]
-
-		// Sanitize name to prevent path traversal
-		sanitized, err := services.SanitizeName(name)
-		if err != nil {
-			conn.WriteMessage(websocket.TextMessage, []byte("error:Invalid dataset name"))
-			continue
-		}
-
-		path := filepath.Join(h.datasetsController.GetListFolder(), sanitized+".mbtiles")
-
-		// Start background download
-		if err := h.downloadManager.StartDownload(sanitized, url, path); err != nil {
-			slog.Error("Failed to start download", "error", err)
-			conn.WriteMessage(websocket.TextMessage, []byte("error:"+err.Error()))
-			continue
-		}
-
-		slog.Info("Download started in background", "name", name)
-		conn.WriteMessage(websocket.TextMessage, []byte("started"))
+	u, err := url.Parse(req.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		http.Error(w, "Invalid URL", http.StatusBadRequest)
+		return
 	}
+	// Sanitize name to prevent path traversal
+	sanitized, err := services.SanitizeName(strings.TrimSpace(req.Name))
+	if err != nil {
+		http.Error(w, "Invalid dataset name", http.StatusBadRequest)
+		return
+	}
+
+	path := filepath.Join(h.datasetsController.GetListFolder(), sanitized+".mbtiles")
+	if err := h.downloadManager.StartDownload(sanitized, req.URL, path); err != nil {
+		slog.Error("Failed to start download", "error", err)
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+
+	slog.Info("Download started in background", "name", sanitized)
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // GetDownloadStatus handles GET /admin/api/datasets/downloads
@@ -184,38 +162,21 @@ func (h *DatasetsHandler) SetActive(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// Delete handles WebSocket /admin/api/datasets/delete
+// Delete handles DELETE /admin/api/datasets/{name}. A DELETE, not a
+// WebSocket, so CrossOriginProtection checks it (see Download).
 func (h *DatasetsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	conn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		slog.Error("WebSocket upgrade failed", "error", err)
+	name := chi.URLParam(r, "name")
+	slog.Info("Deleting dataset", "name", name)
+
+	if err := h.datasetsController.DeleteDataset(name); err != nil {
+		slog.Error("Delete failed", "error", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	defer conn.Close()
 
-	for {
-		_, message, err := conn.ReadMessage()
-		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				slog.Error("WebSocket read error", "error", err)
-			}
-			break
-		}
-
-		name := string(message)
-		slog.Info("Deleting dataset", "name", name)
-
-		if err := h.datasetsController.DeleteDataset(name); err != nil {
-			slog.Error("Delete failed", "error", err)
-			conn.WriteMessage(websocket.TextMessage, []byte(err.Error()))
-			continue
-		}
-
-		// Clear from download manager to remove from UI
-		h.downloadManager.ClearDownload(name)
-
-		conn.WriteMessage(websocket.TextMessage, []byte("ok"))
-	}
+	// Clear from download manager to remove from UI
+	h.downloadManager.ClearDownload(name)
+	w.WriteHeader(http.StatusOK)
 }
 
 // ReloadTileserver handles POST /admin/api/datasets/reload-tileserver

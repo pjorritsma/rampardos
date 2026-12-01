@@ -122,3 +122,39 @@ func TestParseTileSize(t *testing.T) {
 		}
 	}
 }
+
+// Seeding renders and caches tiles but is not traffic: neither a fresh
+// nor an already-cached seeded tile may count as served.
+func TestSeedTileIsNotCountedAsServed(t *testing.T) {
+	path := "Cache/Tile/seedonly-3-1-2-1.png"
+	os.Remove(path)
+	t.Cleanup(func() { os.Remove(path) })
+
+	fake := &renderer.Fake{Canned: []byte{0x89, 'P', 'N', 'G', 0, 0, 0, 0}}
+	stats := newTestStatsController()
+	h := &TileHandler{renderer: fake, statsController: stats, stylesController: stubStylesController{ext: nil}}
+
+	for i, wantCached := range []bool{false, true} {
+		res, err := h.SeedTile(context.Background(), "seedonly", 3, 1, 2, 1, models.ImageFormatPNG, renderer.TileSizePx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Cached != wantCached {
+			t.Fatalf("seed %d: cached = %v, want %v", i, res.Cached, wantCached)
+		}
+	}
+	if len(fake.Calls) != 1 {
+		t.Fatalf("renderer called %d times, want 1 (second seed hits the cache)", len(fake.Calls))
+	}
+	if got, ok := stats.GetTileStats()["seedonly"]; ok {
+		t.Fatalf("seeded tiles counted as served: %+v", got)
+	}
+
+	// A real request for the same tile still counts.
+	if _, err := h.GenerateTile(context.Background(), "seedonly", 3, 1, 2, 1, models.ImageFormatPNG, renderer.TileSizePx); err != nil {
+		t.Fatal(err)
+	}
+	if got := stats.GetTileStats()["seedonly"]; got.Total != 1 || got.Cached != 1 {
+		t.Fatalf("served tile stats = %+v, want 1 cached of 1", got)
+	}
+}

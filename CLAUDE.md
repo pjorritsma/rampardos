@@ -305,7 +305,10 @@ visible in the code.
 - `/admin` is wrapped in `http.CrossOriginProtection`, and that is the
   only CSRF defence: there are no tokens. Keep every state-changing
   admin route a POST/PUT/DELETE (a GET is never checked), and keep new
-  admin routes inside that `Route`.
+  admin routes inside that `Route`. That rules out WebSockets for
+  actions: one opens with a GET. Dataset download and delete were
+  WebSockets; they are a POST and a DELETE now, with progress from
+  polling `/datasets/downloads`.
 - Basic auth stays accepted for scripts, but a failed or missing login
   never sends `WWW-Authenticate`: the browser would then show its own
   dialog and cache those credentials, which is what made the old
@@ -332,8 +335,11 @@ visible in the code.
   `StartPurge` checked, never a second lookup, which could fail after
   the check passed. A purge also drops the style's
   entries from `GlobalTileImageCache`, or stitching keeps serving them.
-- Seeding goes through `TileHandler.GenerateTile`, so seeded tiles land
-  under the same name `/tile` serves. Zooms in a seed request are
+- Seeding goes through `TileHandler.SeedTile` (`GenerateTile` without
+  the served-traffic stats and tile-generate metrics), so seeded tiles
+  land under the same name `/tile` serves, but a big seed doesn't
+  inflate the dashboard's tile counts or hit ratios. A tile already
+  cached is still touched, so the cache cleaner keeps it. Zooms in a seed request are
   `/tile` zooms; the map converts from its 256-px zoom (512 tiles are
   one zoom lower, Leaflet `zoomOffset: -1`).
 - External styles download from a third party: a seed for one is capped

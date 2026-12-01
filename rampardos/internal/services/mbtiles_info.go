@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,8 +158,7 @@ func (dc *DatasetsController) GetDatasetInfo(name string) (*MBTilesInfo, error) 
 	}
 	if v, ok := mbtilesInfoCache.Load(path); ok {
 		if e := v.(infoCacheEntry); e.size == st.Size() && e.modTime.Equal(st.ModTime()) {
-			info := e.info
-			return &info, nil
+			return e.info.clone(), nil
 		}
 	}
 	info, err := ReadMBTilesInfo(path)
@@ -169,8 +169,26 @@ func (dc *DatasetsController) GetDatasetInfo(name string) (*MBTilesInfo, error) 
 		info.Name = sanitized
 	}
 	mbtilesInfoCache.Store(path, infoCacheEntry{size: st.Size(), modTime: st.ModTime(), info: *info})
-	cp := *info
-	return &cp, nil
+	return info.clone(), nil
+}
+
+// clone copies i deeply. A struct copy alone shares the slices and the
+// zoom pointers with the cached entry, so a caller changing its bounds
+// would change every later TileJSON, coverage clip and seed estimate.
+func (i MBTilesInfo) clone() *MBTilesInfo {
+	c := i
+	if i.MinZoom != nil {
+		v := *i.MinZoom
+		c.MinZoom = &v
+	}
+	if i.MaxZoom != nil {
+		v := *i.MaxZoom
+		c.MaxZoom = &v
+	}
+	c.Bounds = slices.Clone(i.Bounds)
+	c.Center = slices.Clone(i.Center)
+	c.VectorLayers = slices.Clone(i.VectorLayers)
+	return &c
 }
 
 // IsDatasetActive reports whether the renderer serves name: it is the

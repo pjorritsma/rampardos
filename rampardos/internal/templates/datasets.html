@@ -32,28 +32,12 @@
             confirmLabel: 'Delete'
         }, function() {
             setBusy(btn, true);
-            var protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            var ws = new WebSocket(protocol + '//' + window.location.host + '/admin/api/datasets/delete');
-            var done = false;
-            ws.onopen = function() { ws.send(name); };
-            ws.onmessage = function(event) {
-                if (event.data === 'deleted') {
-                    showToast('Deleted "' + name + '", recombining tiles…', 'info');
-                } else if (event.data === 'ok') {
-                    done = true;
-                    location.reload();
-                } else {
-                    done = true;
-                    showToast('Delete failed: ' + event.data, 'danger');
+            $.ajax({ url: '/admin/api/datasets/' + encodeURIComponent(name), type: 'DELETE' })
+                .done(function() { location.reload(); })
+                .fail(function(xhr) {
+                    showToast('Delete failed: ' + xhrError(xhr), 'danger');
                     setBusy(btn, false);
-                }
-            };
-            ws.onerror = function() {
-                if (done) return;
-                done = true;
-                showToast('Connection error while deleting "' + name + '"', 'danger');
-                setBusy(btn, false);
-            };
+                });
         });
     }
 
