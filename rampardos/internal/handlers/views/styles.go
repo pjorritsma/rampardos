@@ -2,9 +2,7 @@ package views
 
 import (
 	"net/http"
-	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/lenisko/rampardos/internal/models"
 	"github.com/lenisko/rampardos/internal/services"
 )
@@ -15,17 +13,21 @@ type StylesView struct {
 	templates        *TemplateRenderer
 	previewLatitude  float64
 	previewLongitude float64
+	contentVersion   func() int64
 }
 
 // NewStylesView creates a new styles view. previewLat/Lng set the
 // centre of the thumbnail renders on /admin/styles; they're wired
 // from PREVIEW_LATITUDE/PREVIEW_LONGITUDE via the config loader.
-func NewStylesView(stylesController *services.StylesController, templates *TemplateRenderer, previewLat, previewLng float64) *StylesView {
+// contentVersion versions the thumbnail URLs: staticmap responses are
+// cached for a year, so a reload must change the URL to refresh them.
+func NewStylesView(stylesController *services.StylesController, templates *TemplateRenderer, previewLat, previewLng float64, contentVersion func() int64) *StylesView {
 	return &StylesView{
 		stylesController: stylesController,
 		templates:        templates,
 		previewLatitude:  previewLat,
 		previewLongitude: previewLng,
+		contentVersion:   contentVersion,
 	}
 }
 
@@ -37,7 +39,7 @@ type StylesContext struct {
 	Styles           []models.Style
 	PreviewLatitude  float64
 	PreviewLongitude float64
-	Time             int64
+	ContentVersion   int64
 }
 
 // StylesAddExternalContext is the template context for add external style page
@@ -54,14 +56,6 @@ type StylesAddLocalContext struct {
 	PageName string
 }
 
-// StylesDeleteLocalContext is the template context for delete local style page
-type StylesDeleteLocalContext struct {
-	BaseContext
-	PageID   string
-	PageName string
-	ID       string
-}
-
 // Render handles GET /admin/styles
 func (v *StylesView) Render(w http.ResponseWriter, r *http.Request) {
 	styles, _ := v.stylesController.GetStylesWithAnalysis(r.Context())
@@ -73,7 +67,7 @@ func (v *StylesView) Render(w http.ResponseWriter, r *http.Request) {
 		Styles:           styles,
 		PreviewLatitude:  v.previewLatitude,
 		PreviewLongitude: v.previewLongitude,
-		Time:             time.Now().Unix(),
+		ContentVersion:   v.contentVersion(),
 	}
 
 	v.templates.Render(w, "styles.html", ctx)
@@ -99,18 +93,4 @@ func (v *StylesView) RenderAddLocal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v.templates.Render(w, "styles_add_local.html", ctx)
-}
-
-// RenderDeleteLocal handles GET /admin/styles/local/delete/:id
-func (v *StylesView) RenderDeleteLocal(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-
-	ctx := StylesDeleteLocalContext{
-		BaseContext: NewBaseContext(),
-		PageID:      "styles",
-		PageName:    "Delete Local Style",
-		ID:          id,
-	}
-
-	v.templates.Render(w, "styles_delete_local.html", ctx)
 }

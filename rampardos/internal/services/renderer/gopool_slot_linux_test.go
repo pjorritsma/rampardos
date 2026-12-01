@@ -115,3 +115,26 @@ func TestGlobalInFlightNeverExceedsCapacity(t *testing.T) {
 		t.Fatalf("in-flight peak reached %v under a capacity of 1", peak)
 	}
 }
+
+// Tile and static-map renders run on a context without a deadline
+// (singleflight, WithoutCancel). With every global slot busy, the wait
+// for one must still end, with a deadline error the handlers map to 504,
+// instead of queueing forever.
+func TestGlobalSlotWaitIsBounded(t *testing.T) {
+	r := &GoPoolRenderer{sem: semaphore.NewWeighted(1), slotTimeout: 100 * time.Millisecond}
+	if err := r.acquireGlobal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer r.releaseGlobal()
+
+	done := make(chan error, 1)
+	go func() { done <- r.acquireGlobal(context.WithoutCancel(context.Background())) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("slot wait ended with %v, want a deadline error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("slot wait still blocked after 5s with no deadline on the caller")
+	}
+}

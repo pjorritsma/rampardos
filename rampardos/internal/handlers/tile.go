@@ -43,6 +43,10 @@ type TileResult struct {
 	Cached bool
 }
 
+// maxTileZoom is the deepest /tile zoom served, as for static maps and
+// seeding.
+const maxTileZoom = 22
+
 // Get handles GET /tile/:style/:z/:x/:y/:scale/:format[?tileSize=256|512]
 func (h *TileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	style := chi.URLParam(r, "style")
@@ -62,31 +66,35 @@ func (h *TileHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Coordinates outside the tile pyramid would each render and cache a
+	// junk tile, under a name the tile cache page cannot attribute to the
+	// style, so a crawler could fill the disk with them.
 	z, err := strconv.Atoi(zStr)
-	if err != nil {
+	if err != nil || z < 0 || z > maxTileZoom {
 		services.GlobalMetrics.RecordValidationError("tile", "z")
-		http.Error(w, "Invalid z parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid z parameter (0-%d)", maxTileZoom), http.StatusBadRequest)
 		return
 	}
+	last := 1<<z - 1
 
 	x, err := strconv.Atoi(xStr)
-	if err != nil {
+	if err != nil || x < 0 || x > last {
 		services.GlobalMetrics.RecordValidationError("tile", "x")
-		http.Error(w, "Invalid x parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid x parameter (0-%d at z%d)", last, z), http.StatusBadRequest)
 		return
 	}
 
 	y, err := strconv.Atoi(yStr)
-	if err != nil {
+	if err != nil || y < 0 || y > last {
 		services.GlobalMetrics.RecordValidationError("tile", "y")
-		http.Error(w, "Invalid y parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid y parameter (0-%d at z%d)", last, z), http.StatusBadRequest)
 		return
 	}
 
 	scale, err := strconv.ParseUint(scaleStr, 10, 8)
-	if err != nil || scale < 1 {
+	if err != nil || scale < 1 || scale > models.MaxScale {
 		services.GlobalMetrics.RecordValidationError("tile", "scale")
-		http.Error(w, "Invalid scale parameter", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid scale parameter (1-%d)", models.MaxScale), http.StatusBadRequest)
 		return
 	}
 
@@ -143,13 +151,30 @@ func tileCachePath(style string, z, x, y int, scale uint8, format models.ImageFo
 // tileSize is renderer.TileSizePx or renderer.SmallTileSizePx; only
 // local styles honour the latter.
 func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) (*TileResult, error) {
+	return h.generateTile(ctx, style, z, x, y, scale, format, tileSize, true)
+}
+
+// SeedTile is GenerateTile for the tile seeder: the tile lands under the
+// same cache name, but it is not counted as served traffic. A 200k-tile
+// seed otherwise raised the dashboard's tile count by 200k, swung the
+// hit ratios and drew a fake spike in the tile-generate metrics. A tile
+// already cached is still touched, so the cache cleaner keeps it.
+func (h *TileHandler) SeedTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) (*TileResult, error) {
+	return h.generateTile(ctx, style, z, x, y, scale, format, tileSize, false)
+}
+
+func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int, served bool) (*TileResult, error) {
 	tileSize = renderer.NormalizeTileSize(tileSize)
 	path := tileCachePath(style, z, x, y, scale, format, tileSize)
 
 	start := time.Now()
 	if _, err := os.Stat(path); err == nil {
-		h.statsController.TileServed(false, path, style)
-		services.GlobalMetrics.RecordTileGenerate(style, services.TileSourceCache, time.Since(start).Seconds())
+		if served {
+			h.statsController.TileServed(false, path, style)
+			services.GlobalMetrics.RecordTileGenerate(style, services.TileSourceCache, time.Since(start).Seconds())
+		} else {
+			h.statsController.TileSeeded(path)
+		}
 		return &TileResult{Path: path, Cached: true}, nil
 	}
 
@@ -187,7 +212,7 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 			tileURL = strings.ReplaceAll(tileURL, "{format}", string(format))
 
 			sfSource = services.TileSourceExternal
-			return nil, services.DownloadFile(genCtx, tileURL, path, "image", 0)
+			return nil, services.DownloadFile(genCtx, tileURL, path, "image", services.AssetDownloadTimeout)
 		}
 
 		sfSource = services.TileSourceLocal
@@ -203,7 +228,7 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 		}
 		return nil, fileutil.AtomicWriteFile(path, encoded, 0o644)
 	})
-	if sfSource != "" {
+	if sfSource != "" && served {
 		services.GlobalMetrics.RecordTileGenerate(style, sfSource, time.Since(sfStart).Seconds())
 	}
 
@@ -211,7 +236,9 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 		return nil, fmt.Errorf("failed to generate tile %s/%d/%d/%d: %w", style, z, x, y, err)
 	}
 
-	h.statsController.TileServed(true, path, style)
+	if served {
+		h.statsController.TileServed(true, path, style)
+	}
 	return &TileResult{Path: path, Cached: false}, nil
 }
 

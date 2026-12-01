@@ -46,6 +46,21 @@ visible in the code.
   (`tileCachePath`). Static maps only stitch 512 tiles, so the parsers
   never see a suffixed name — keep it that way or teach them the
   suffix.
+- **Scale is capped at `models.MaxScale` (4)** in every handler that
+  takes one (`/tile`, TileJSON, staticmap, each multistaticmap
+  component, seeding), with `getOrCreatePool` as the backstop: each
+  scale is its own pool rendering scale² the pixels, and `/tile` at 255
+  asked for a ~68 GB frame. Multistaticmap components skip the
+  staticmap handler's validation, so the multi handler checks
+  `StaticMap.SizeError` itself, plus a total: at most
+  `maxMultiComponents` maps and `maxMultiPixels` rendered pixels
+  together (one maximal staticmap), since eight maximal components
+  asked for ~8 GiB.
+- `/tile` refuses z outside 0..22 and x/y outside 0..2^z-1: each
+  out-of-pyramid request rendered and cached a junk file the tile cache
+  page can't attribute to a style. The tile store's `parseTileURL`
+  range-checks the same way, which also keeps `tileKey` (29-bit x/y)
+  collision-free.
 - Regression hotspot. `77e68a8` reverted a scale>1 viewport bypass;
   `3f345cd` added per-scale pools. Exercise scale=1 **and** scale=2
   whenever you touch viewport/tile math.
@@ -161,6 +176,12 @@ visible in the code.
 - Dataset activate/combine retargets the mbtiles symlink; ReloadStyles
   reopens the store, drops the tile LRU, and rebuilds the inline
   TileJSON before re-preparing styles.
+- A server started without a dataset (fresh install) has no store, so
+  ReloadStyles opens one once the dataset is there; otherwise it stayed
+  on the native path until a restart. `store` and `ambientCacheBytes`
+  can therefore change after construction: read them under `mu`. They
+  change only together with `gen`, so `loadPool` takes them at its gen
+  check (`TestReloadOpensTileProviderAfterStartWithoutDataset`).
 
 ## Cache intent: nocache, TTL, owned
 
@@ -242,6 +263,15 @@ visible in the code.
   generation. A leader's client disconnect must not abort the render
   for followers that are still subscribed. Any new `sfg.Do` site must
   follow this pattern.
+- `WithoutCancel` also drops the deadline, so anything blocking inside
+  must bound itself. Tile and marker downloads pass
+  `services.AssetDownloadTimeout` to `DownloadFile` (the download
+  client bounds only response headers): an upstream stalling mid-body
+  held the tile's key, every waiter and any seed job forever.
+- For the same reason `acquireGlobal` bounds the wait for a global
+  render slot by the render timeout, as `dispatch` bounds the wait for
+  a worker: with every slot busy, detached renders queued forever
+  instead of failing with a deadline error (504).
 
 ## ReloadStyles
 
@@ -271,6 +301,12 @@ visible in the code.
   `done`, which stops the workers and makes `dispatch` return
   `errPoolClosed` for a render no worker took, and
   `renderViewportImage` retries it on the replacement pool.
+- A reload that runs out of time has already moved the store and `gen`
+  to the new dataset, so it swaps in the pools it built and **drops**
+  the ones it didn't reach (only if still the pool it started with);
+  `getOrCreatePool` rebuilds them from the current config. Returning
+  with the old pools installed left them rendering the old dataset's
+  tiles (`TestReloadOutOfTimeDropsUnbuiltPools`).
 - `style.prepared.json` must be written via `fileutil.AtomicWriteFile`
   (tempfile + rename). Workers spawned by one `loadPool` read this
   file; plain `os.WriteFile`'s truncate window exposes a zero-length
@@ -281,3 +317,66 @@ visible in the code.
   current: a stale build overwrote the new dataset's TileJSON.
 - `TileStore.Close` is terminal: `Close` does not take `reloadMu`, so a
   reload can `Reopen` after it, and must not revive the store.
+
+## Admin auth
+
+- `/admin` is wrapped in `http.CrossOriginProtection`, and that is the
+  only CSRF defence: there are no tokens. Keep every state-changing
+  admin route a POST/PUT/DELETE (a GET is never checked), and keep new
+  admin routes inside that `Route`. That rules out WebSockets for
+  actions: one opens with a GET. Dataset download and delete were
+  WebSockets; they are a POST and a DELETE now, with progress from
+  polling `/datasets/downloads`.
+- Basic auth stays accepted for scripts, but a failed or missing login
+  never sends `WWW-Authenticate`: the browser would then show its own
+  dialog and cache those credentials, which is what made the old
+  dashboard CSRF-able and impossible to log out of.
+- Sessions are in memory (`sessionStore`), so logout really revokes and
+  a restart signs everyone out. Form and Basic logins share one
+  per-IP failure limit, keyed on RealIP's address.
+- `loginLimiter.attempt` counts an attempt as a failure *before* the
+  password check and `succeeded` takes it back: checking first and
+  counting after let parallel guesses all pass. RealIP trusts
+  X-Forwarded-For, so a forger gets a fresh IP per guess; the global
+  limit (`maxGlobalLoginFailures` per window) bounds that, at the cost
+  that a flood blocks password logins for everyone until the window
+  ends (sessions keep working).
+
+## Tile admin (map, tile cache, seeding)
+
+- The tile cache page attributes `Cache/Tile` files to a style by
+  matching **installed style IDs** (longest first) plus a well-formed
+  `z-x-y-scale[-size].format` suffix: IDs may contain `-`, so splitting
+  the name is ambiguous. Files no installed style owns are "unknown";
+  purging those is refused when no styles are known, or a failed style
+  lookup would empty the whole cache. The purge uses the ID list
+  `StartPurge` checked, never a second lookup, which could fail after
+  the check passed. A purge also drops the style's
+  entries from `GlobalTileImageCache`, or stitching keeps serving them.
+- Seeding goes through `TileHandler.SeedTile` (`GenerateTile` without
+  the served-traffic stats and tile-generate metrics), so seeded tiles
+  land under the same name `/tile` serves, but a big seed doesn't
+  inflate the dashboard's tile counts or hit ratios. A tile already
+  cached is still touched, so the cache cleaner keeps it. Zooms in a seed request are
+  `/tile` zooms; the map converts from its 256-px zoom (512 tiles are
+  one zoom lower, Leaflet `zoomOffset: -1`).
+- External styles download from a third party: a seed for one is capped
+  at `MaxExternalSeedTiles` and runs with concurrency 1. A careless
+  whole-country seed of Google Satellite earned 404s within seconds.
+- `clipToCoverage` limits a seed to tiles overlapping an active
+  dataset's bounds; it never caps zoom, since clients do request tiles
+  past the dataset's maxzoom (the renderer overzooms). The map's count
+  comes from `/seed/estimate`, which shares `planSeed` with the start,
+  so the number shown is the job that runs. Unknown coverage (a dataset
+  without bounds) seeds the whole area. After a selective combine every
+  pre-existing dataset counts as active (the selection isn't recorded):
+  over-counting only clips less.
+
+## Public API: TileJSON and CORS
+
+- TileJSON is `/tile/{file}` with a `.json` suffix check, not
+  `/tile/{style}.json`: style IDs may contain dots, and chi ends a
+  `{param}` at the first one.
+- CORS wraps only the public read routes (tiles, TileJSON, `/styles`),
+  never with credentials. Keep it off `/admin`, where
+  `CrossOriginProtection` is the CSRF defence.

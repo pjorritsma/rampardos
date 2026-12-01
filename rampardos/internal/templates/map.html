@@ -1,0 +1,438 @@
+{{template "base" .}}
+
+{{define "scripts"}}
+{{template "leaflet"}}
+{{end}}
+
+{{define "content"}}
+<div class="page-header">
+    <div>
+        <h1>Map</h1>
+        <p class="page-subtitle">Browse any style through this server's <code>/tile</code> endpoint, check dataset coverage and warm the tile cache for an area.</p>
+    </div>
+</div>
+
+<div class="map-layout">
+    <div class="map-frame">
+        <div id="map"></div>
+        <div class="map-hud">
+            <span id="hudZoom">z –</span>
+            <span id="hudCenter">–</span>
+            <span id="hudCursor" class="d-none"></span>
+        </div>
+    </div>
+
+    <div class="map-panel">
+        <div class="card">
+            <div class="card-header"><h2 class="card-title"><i class="fas fa-palette"></i> View</h2></div>
+            <div class="card-body">
+                {{if .Styles}}
+                <label class="form-label" for="styleSelect">Style</label>
+                <select id="styleSelect" class="form-select mb-3">
+                    {{range .Styles}}<option value="{{.ID}}">{{.Name}}{{if .External}} (external){{end}}</option>{{end}}
+                </select>
+
+                <div class="row g-2 mb-3">
+                    <div class="col-7">
+                        <div class="form-label">Tile size</div>
+                        <div class="segmented" role="radiogroup" aria-label="Tile size">
+                            <input type="radio" name="tileSize" id="ts512" value="512" checked><label for="ts512">512</label>
+                            <input type="radio" name="tileSize" id="ts256" value="256"><label for="ts256" title="Labels sized for 256-px clients (local styles only)">256</label>
+                        </div>
+                    </div>
+                    <div class="col-5">
+                        <div class="form-label">Scale</div>
+                        <div class="segmented" role="radiogroup" aria-label="Scale">
+                            <input type="radio" name="scale" id="sc1" value="1"><label for="sc1">1×</label>
+                            <input type="radio" name="scale" id="sc2" value="2"><label for="sc2">2×</label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="showCoverage" checked>
+                    <label class="form-check-label" for="showCoverage">Dataset coverage</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="showGrid">
+                    <label class="form-check-label" for="showGrid">Tile grid with z/x/y</label>
+                </div>
+                {{else}}
+                <div class="empty-state py-3"><i class="fas fa-palette"></i>No styles installed yet. <a href="/admin/styles">Add a style</a> first.</div>
+                {{end}}
+            </div>
+        </div>
+
+        {{if .Styles}}
+        <div class="card">
+            <div class="card-header"><h2 class="card-title"><i class="fas fa-link"></i> Use this view</h2></div>
+            <div class="card-body d-grid gap-2">
+                <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(tileTemplate(), 'Tile URL template')"><i class="fas fa-th fa-fw"></i> Copy tile URL template</button>
+                <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(tileJSONURL(), 'TileJSON URL')" title="For MapLibre, OpenLayers, QGIS and other clients that read TileJSON"><i class="fas fa-file-code fa-fw"></i> Copy TileJSON URL</button>
+                <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(staticMapURL(), 'Static map URL')"><i class="fas fa-image fa-fw"></i> Copy static map URL</button>
+                <button class="btn btn-outline-secondary text-start" type="button" onclick="copyText(leafletSnippet(), 'Leaflet snippet')"><i class="fas fa-code fa-fw"></i> Copy Leaflet snippet</button>
+                <a class="btn btn-outline-secondary text-start" id="openStatic" target="_blank" rel="noopener" href="#"><i class="fas fa-external-link-alt fa-fw"></i> Open static map</a>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title"><i class="fas fa-seedling"></i> Pre-generate tiles</h2>
+                <span id="seedBadge"></span>
+            </div>
+            <div class="card-body">
+                <p class="small text-body-secondary mb-3">Renders (or downloads, for external styles) every tile of the current view into the tile cache, so the first visitors don't wait.</p>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="form-label" for="seedMin">From zoom</label>
+                        <input class="form-control" type="number" id="seedMin" min="1" max="22">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label" for="seedMax">To zoom</label>
+                        <input class="form-control" type="number" id="seedMax" min="1" max="22">
+                    </div>
+                </div>
+                <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" id="seedClip" checked>
+                    <label class="form-check-label" for="seedClip" title="Skip tiles outside the active datasets' bounds: they would only show empty map">Only where the active dataset has data</label>
+                </div>
+                <div class="small text-body-secondary mb-3" id="seedEstimate">–</div>
+                <div id="seedIdle" class="d-grid gap-2">
+                    <button class="btn btn-primary" type="button" id="seedStart" onclick="startSeed()"><i class="fas fa-play"></i> Pre-generate current view</button>
+                </div>
+                <div id="seedRunning" class="d-none">
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span id="seedLabel">Seeding…</span>
+                        <span id="seedPct">0%</span>
+                    </div>
+                    <div class="progress mb-2"><div class="progress-bar" id="seedBar" style="width: 0%"></div></div>
+                    <div class="small text-body-secondary mb-2" id="seedCounts"></div>
+                    <button class="btn btn-sm btn-danger-soft w-100" type="button" onclick="cancelSeed()"><i class="fas fa-stop"></i> Cancel</button>
+                </div>
+                <div id="seedLast" class="small mt-2"></div>
+            </div>
+        </div>
+        {{end}}
+    </div>
+</div>
+
+{{if .Styles}}
+<script>
+(function () {
+    var STYLES = {{.Styles}};
+    var params = new URLSearchParams(location.search);
+    var stored = {};
+    try { stored = JSON.parse(localStorage.getItem('mapView') || '{}'); } catch (e) {}
+
+    var styleSel = document.getElementById('styleSelect');
+    if (params.get('style')) styleSel.value = params.get('style');
+    else if (stored.style && STYLES.some(function (s) { return s.id === stored.style; })) styleSel.value = stored.style;
+
+    function radio(name) { return document.querySelector('input[name="' + name + '"]:checked').value; }
+    function setRadio(name, v) { var el = document.querySelector('input[name="' + name + '"][value="' + v + '"]'); if (el) el.checked = true; }
+    setRadio('scale', stored.scale || (window.devicePixelRatio > 1 ? '2' : '1'));
+    setRadio('tileSize', stored.tileSize || '512');
+
+    function currentStyle() {
+        return STYLES.filter(function (s) { return s.id === styleSel.value; })[0] || STYLES[0];
+    }
+    function isExternal() { return currentStyle().external; }
+    function tileSize() { return isExternal() ? 512 : Number(radio('tileSize')); }
+    function scale() { return Number(radio('scale')); }
+    // Map zoom (256-px convention) → /tile zoom. A 512-px tile covers
+    // what four 256-px tiles one zoom deeper cover (zoomOffset -1).
+    function zoomOffset() { return !isExternal() && tileSize() === 512 ? -1 : 0; }
+    function displayTileSize() { return !isExternal() && tileSize() === 512 ? 512 : 256; }
+
+    var map = L.map('map', { zoomControl: true, minZoom: 1, maxZoom: 20, worldCopyJump: true })
+        .setView(stored.center || [{{.CenterLat}}, {{.CenterLng}}], stored.zoom || 13);
+    L.control.scale({ imperial: false }).addTo(map);
+
+    var tileLayer = null;
+    function tileURL() {
+        var q = (!isExternal() && tileSize() === 256) ? '?tileSize=256' : '';
+        return '/tile/' + encodeURIComponent(currentStyle().id) + '/{z}/{x}/{y}/' + scale() + '/png' + q;
+    }
+    function rebuildTiles() {
+        if (tileLayer) map.removeLayer(tileLayer);
+        tileLayer = L.tileLayer(tileURL(), {
+            tileSize: displayTileSize(),
+            zoomOffset: zoomOffset(),
+            maxZoom: 20,
+            attribution: 'Rampardos · ' + escapeHtml(currentStyle().name)
+        }).addTo(map);
+        tileLayer.on('tileerror', function () { tileErrors++; scheduleTileErrorToast(); });
+        if (gridLayer) gridLayer.bringToFront();
+        document.getElementById('ts256').disabled = isExternal();
+        if (isExternal()) document.getElementById('ts512').checked = true;
+        document.getElementById('seedClip').disabled = isExternal();
+        save();
+        updateLinks();
+        updateEstimate();
+    }
+
+    var tileErrors = 0, errTimer = null;
+    function scheduleTileErrorToast() {
+        if (errTimer) return;
+        errTimer = setTimeout(function () {
+            if (tileErrors) showToast(tileErrors + ' tile(s) failed to load for "' + currentStyle().name + '"', 'warning');
+            tileErrors = 0; errTimer = null;
+        }, 1500);
+    }
+
+    // Tile grid in /tile addressing.
+    var GridLayer = L.GridLayer.extend({
+        createTile: function (coords) {
+            var el = document.createElement('div');
+            var z = coords.z + zoomOffset();
+            el.style.cssText = 'outline:1px solid rgba(110,132,245,.75);outline-offset:-1px;font:600 11px/1 ui-monospace,monospace;color:#fff;';
+            var label = document.createElement('span');
+            label.style.cssText = 'position:absolute;left:4px;top:4px;background:rgba(13,16,21,.72);padding:3px 5px;border-radius:4px';
+            label.textContent = z + '/' + coords.x + '/' + coords.y;
+            el.appendChild(label);
+            return el;
+        }
+    });
+    var gridLayer = null;
+    function toggleGrid() {
+        if (gridLayer) { map.removeLayer(gridLayer); gridLayer = null; }
+        if (document.getElementById('showGrid').checked) {
+            gridLayer = new GridLayer({ tileSize: displayTileSize(), zIndex: 10 }).addTo(map);
+        }
+    }
+
+    // Dataset coverage.
+    var coverage = L.layerGroup();
+    var datasetBounds = {};
+    $.getJSON('/admin/api/datasets/info').done(function (list) {
+        list.forEach(function (d) {
+            if (!d.bounds) return;
+            var b = L.latLngBounds([d.bounds[1], d.bounds[0]], [d.bounds[3], d.bounds[2]]);
+            datasetBounds[d.dataset] = b;
+            var color = d.active ? '#3ccf7f' : '#8d97a8';
+            L.rectangle(b, { color: color, weight: 2, fill: true, fillOpacity: .04, dashArray: d.active ? null : '6 6', interactive: true })
+                .bindTooltip(escapeHtml(d.dataset) + (d.active ? ' (active)' : '') + '<br>zoom ' + (d.minzoom ?? '?') + '–' + (d.maxzoom ?? '?'), { sticky: true })
+                .addTo(coverage);
+        });
+        var focus = params.get('dataset');
+        if (focus && datasetBounds[focus]) map.fitBounds(datasetBounds[focus], { padding: [20, 20] });
+    });
+    function toggleCoverage() {
+        if (document.getElementById('showCoverage').checked) coverage.addTo(map); else map.removeLayer(coverage);
+    }
+
+    // HUD.
+    function tileAt(latlng, z) {
+        var n = Math.pow(2, z);
+        var lat = Math.max(-85.05112878, Math.min(85.05112878, latlng.lat)) * Math.PI / 180;
+        var x = Math.floor((latlng.lng + 180) / 360 * n);
+        var y = Math.floor((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n);
+        return { x: Math.max(0, Math.min(n - 1, x)), y: Math.max(0, Math.min(n - 1, y)) };
+    }
+    function tileZoom() { return Math.max(0, Math.round(map.getZoom()) + zoomOffset()); }
+    function updateHud() {
+        var c = map.getCenter();
+        document.getElementById('hudZoom').textContent = 'zoom ' + map.getZoom().toFixed(1) + ' · tile z' + tileZoom();
+        document.getElementById('hudCenter').textContent = c.lat.toFixed(5) + ', ' + c.lng.toFixed(5);
+    }
+    map.on('mousemove', function (e) {
+        var t = tileAt(e.latlng, tileZoom());
+        var el = document.getElementById('hudCursor');
+        el.classList.remove('d-none');
+        el.textContent = e.latlng.lat.toFixed(5) + ', ' + e.latlng.lng.toFixed(5) + ' · ' + tileZoom() + '/' + t.x + '/' + t.y;
+    });
+    map.on('mouseout', function () { document.getElementById('hudCursor').classList.add('d-none'); });
+    map.on('click', function (e) {
+        var z = tileZoom(), t = tileAt(e.latlng, z);
+        var url = tileURL().replace('{z}', z).replace('{x}', t.x).replace('{y}', t.y);
+        L.popup().setLatLng(e.latlng).setContent(
+            '<div class="small"><div><b>' + e.latlng.lat.toFixed(6) + ', ' + e.latlng.lng.toFixed(6) + '</b></div>' +
+            '<div>tile ' + z + '/' + t.x + '/' + t.y + '</div>' +
+            '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">Open tile image</a></div>'
+        ).openOn(map);
+    });
+
+    // Links.
+    function viewSize() {
+        var s = map.getSize();
+        return { w: Math.min(1280, s.x), h: Math.min(1280, s.y) };
+    }
+    window.tileTemplate = function () { return location.origin + tileURL(); };
+    window.tileJSONURL = function () {
+        var q = [];
+        if (scale() !== 1) q.push('scale=' + scale());
+        if (!isExternal() && tileSize() === 256) q.push('tileSize=256');
+        return location.origin + '/tile/' + encodeURIComponent(currentStyle().id) + '.json' + (q.length ? '?' + q.join('&') : '');
+    };
+    window.staticMapURL = function () {
+        var c = map.getCenter(), s = viewSize();
+        return location.origin + '/staticmap?style=' + encodeURIComponent(currentStyle().id) +
+            '&latitude=' + c.lat.toFixed(6) + '&longitude=' + c.lng.toFixed(6) +
+            '&zoom=' + (Math.round(map.getZoom() * 100) / 100) + '&width=' + s.w + '&height=' + s.h + '&scale=' + scale();
+    };
+    window.leafletSnippet = function () {
+        var opts = ['  tileSize: ' + displayTileSize()];
+        if (zoomOffset()) opts.push('  zoomOffset: ' + zoomOffset());
+        opts.push('  maxZoom: 20');
+        return "L.tileLayer('" + tileTemplate() + "', {\n" + opts.join(',\n') + '\n}).addTo(map);';
+    };
+    window.copyText = function (text, what) {
+        function done() { showToast(what + ' copied', 'success'); }
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text).then(done, function () { prompt('Copy ' + what, text); });
+        } else {
+            prompt('Copy ' + what, text);
+        }
+    };
+    function updateLinks() { document.getElementById('openStatic').href = staticMapURL(); }
+
+    // Seeding.
+    var seedRect = null;
+    function seedRange() {
+        var a = parseInt(document.getElementById('seedMin').value, 10);
+        var b = parseInt(document.getElementById('seedMax').value, 10);
+        return { min: a, max: b };
+    }
+    function seedRequest() {
+        var r = seedRange(), b = map.getBounds(), off = zoomOffset();
+        var west = Math.max(-180, b.getWest()), east = Math.min(180, b.getEast());
+        return {
+            style: currentStyle().id,
+            bounds: [west, Math.max(-85.05, b.getSouth()), east, Math.min(85.05, b.getNorth())],
+            minZoom: Math.max(0, r.min + off),
+            maxZoom: Math.max(0, r.max + off),
+            scale: scale(),
+            tileSize: tileSize(),
+            format: 'png',
+            clipToCoverage: !isExternal() && document.getElementById('seedClip').checked
+        };
+    }
+    // The server counts the tiles: only it knows the dataset coverage a
+    // job is clipped to. Debounced, and a late answer for an older view
+    // is dropped.
+    var estimate = null, estimateSeq = 0, estimateTimer = null;
+    function updateEstimate() {
+        var r = seedRange(), el = document.getElementById('seedEstimate'), btn = document.getElementById('seedStart');
+        estimate = null;
+        btn.disabled = true;
+        clearTimeout(estimateTimer);
+        var seq = ++estimateSeq;
+        if (isNaN(r.min) || isNaN(r.max) || r.min > r.max) { el.textContent = 'Choose a zoom range.'; return; }
+        estimateTimer = setTimeout(function () {
+            var req = seedRequest();
+            $.ajax({ url: '/admin/api/tiles/seed/estimate', type: 'POST', contentType: 'application/json', data: JSON.stringify(req) })
+                .done(function (est) { if (seq === estimateSeq) renderEstimate(req, est); })
+                .fail(function (xhr) { if (seq === estimateSeq) el.textContent = xhrError(xhr); });
+        }, 250);
+    }
+    function renderEstimate(req, est) {
+        var el = document.getElementById('seedEstimate'), btn = document.getElementById('seedStart');
+        var n = est.total, tooMany = n > est.limit;
+        estimate = est;
+        el.innerHTML = '';
+        $(el).append($('<span>').addClass(tooMany ? 'text-danger fw-semibold' : 'fw-semibold').text(formatNumber(n) + ' tiles'))
+             .append(document.createTextNode(' · /tile zoom ' + req.minZoom + '–' + req.maxZoom + ' · ' + req.scale + '× · ' + req.tileSize + ' px'));
+        if (est.clipped && est.unclipped > n) {
+            $(el).append($('<div>').text(formatNumber(est.unclipped - n) + ' tiles outside the dataset skipped.'));
+        } else if (req.clipToCoverage && !est.clipped) {
+            $(el).append($('<div>').text('Dataset coverage is unknown: the whole view is seeded.'));
+        }
+        if (n === 0) {
+            $(el).append($('<div class="text-warning">').text('The view does not overlap the active dataset.'));
+        } else if (tooMany) {
+            $(el).append($('<div class="text-danger">').text('Limit is ' + formatNumber(est.limit) + ' per job' + (isExternal() ? ' for an external style (downloaded from a third party)' : '') + ': zoom in or lower the max zoom.'));
+        } else if (isExternal()) {
+            $(el).append($('<div class="text-warning">').text('External: tiles are downloaded one at a time from the upstream server.'));
+        }
+        btn.disabled = tooMany || n === 0;
+    }
+    window.startSeed = function () {
+        if (!estimate) return;
+        var req = seedRequest();
+        showConfirm({
+            title: 'Pre-generate tiles',
+            message: (isExternal() ? 'Download ' : 'Render ') + formatNumber(estimate.total) + ' tiles of "' + currentStyle().name + '" (map zoom ' +
+                document.getElementById('seedMin').value + '–' + document.getElementById('seedMax').value + ') for the area in view' +
+                (estimate.clipped ? ' where the dataset has data' : '') + '? Tiles already cached are skipped.',
+            confirmLabel: 'Start',
+            danger: false
+        }, function () { submitSeed(req); });
+    };
+    function submitSeed(req) {
+        setBusy(document.getElementById('seedStart'), true, 'Starting…');
+        $.ajax({ url: '/admin/api/tiles/seed', type: 'POST', contentType: 'application/json', data: JSON.stringify(req) })
+            .done(function () {
+                if (seedRect) map.removeLayer(seedRect);
+                seedRect = L.rectangle([[req.bounds[1], req.bounds[0]], [req.bounds[3], req.bounds[2]]], { color: '#6e84f5', weight: 2, fillOpacity: .06 }).addTo(map);
+                watchSeed();
+            })
+            .fail(function (xhr) { showToast('Could not start: ' + xhrError(xhr), 'danger'); })
+            .always(function () { setBusy(document.getElementById('seedStart'), false); updateEstimate(); });
+    }
+    window.cancelSeed = function () {
+        $.post('/admin/api/tiles/seed/cancel').done(function () { showToast('Cancelling…', 'info'); });
+    };
+    function renderSeed(st) {
+        var running = st.running;
+        document.getElementById('seedIdle').classList.toggle('d-none', running);
+        document.getElementById('seedRunning').classList.toggle('d-none', !running);
+        var badge = document.getElementById('seedBadge');
+        badge.className = running ? 'status status-info' : '';
+        badge.textContent = running ? 'Running' : '';
+        if (st.total) {
+            var pct = Math.floor(st.done / st.total * 100);
+            document.getElementById('seedBar').style.width = pct + '%';
+            document.getElementById('seedPct').textContent = pct + '%';
+            document.getElementById('seedLabel').textContent = (st.request ? st.request.style + ' · z' + st.request.minZoom + '–' + st.request.maxZoom : 'Seeding');
+            document.getElementById('seedCounts').textContent = formatNumber(st.done) + ' / ' + formatNumber(st.total) + ' · ' +
+                formatNumber(st.generated) + ' new · ' + formatNumber(st.cached) + ' cached' + (st.failed ? ' · ' + formatNumber(st.failed) + ' failed' : '');
+        }
+        var last = document.getElementById('seedLast');
+        last.innerHTML = '';
+        if (!running && st.finishedAt) {
+            var cls = st.failed ? 'text-warning' : (st.cancelled ? 'text-body-secondary' : 'text-success');
+            var msg = (st.cancelled ? 'Cancelled' : 'Finished') + ' ' + timeAgo(st.finishedAt) + ': ' +
+                formatNumber(st.generated) + ' new, ' + formatNumber(st.cached) + ' already cached' + (st.failed ? ', ' + formatNumber(st.failed) + ' failed' : '') + '.';
+            $(last).append($('<div>').addClass(cls).text(msg));
+            if (st.lastError) $(last).append($('<div class="text-body-secondary text-truncate">').attr('title', st.lastError).text(st.lastError));
+        }
+    }
+    var watcher = null;
+    function watchSeed() {
+        if (watcher) watcher.stop();
+        watcher = poll('/admin/api/tiles/seed', renderSeed, 1000, function (st) { return st.running; });
+    }
+
+    // Persist the view per browser.
+    function save() {
+        try {
+            localStorage.setItem('mapView', JSON.stringify({
+                style: styleSel.value, scale: radio('scale'), tileSize: radio('tileSize'),
+                center: [map.getCenter().lat, map.getCenter().lng], zoom: map.getZoom()
+            }));
+        } catch (e) {}
+    }
+
+    var z0 = Math.round(map.getZoom());
+    document.getElementById('seedMin').value = z0;
+    document.getElementById('seedMax').value = Math.min(20, z0 + 2);
+
+    styleSel.addEventListener('change', rebuildTiles);
+    document.querySelectorAll('input[name="tileSize"], input[name="scale"]').forEach(function (el) {
+        el.addEventListener('change', function () { rebuildTiles(); toggleGrid(); });
+    });
+    document.getElementById('showGrid').addEventListener('change', toggleGrid);
+    document.getElementById('showCoverage').addEventListener('change', toggleCoverage);
+    document.getElementById('seedMin').addEventListener('input', updateEstimate);
+    document.getElementById('seedMax').addEventListener('input', updateEstimate);
+    document.getElementById('seedClip').addEventListener('change', updateEstimate);
+    map.on('moveend zoomend', function () { updateHud(); updateLinks(); updateEstimate(); save(); });
+
+    rebuildTiles();
+    toggleCoverage();
+    updateHud();
+    watchSeed();
+})();
+</script>
+{{end}}
+{{end}}

@@ -51,15 +51,25 @@ func (s *HTTPService) getClient(_ string) *http.Client {
 	return s.generalClient
 }
 
+// AssetDownloadTimeout bounds one tile or marker download, body included.
+// Those run under context.WithoutCancel (a shared singleflight
+// generation), and the download client bounds only response headers, so
+// without it an upstream that stalls mid-body would hold the tile's
+// singleflight key, and every request and seed waiting on it, forever.
+const AssetDownloadTimeout = 30 * time.Second
+
 // DownloadFile downloads a file from a URL and saves it to the specified path.
-// timeout is currently ignored: downloads use the shared client, which
-// sets no overall deadline so large dataset files are not cut off
-// mid-transfer. Cancellation is via ctx. The parameter is kept so callers
-// do not have to change, but passing a value has no effect — do not rely
-// on it to bound a download.
+// A timeout > 0 bounds the whole download, body included; 0 leaves only
+// ctx and the client's response-header timeout, for large files that
+// must not be cut off mid-transfer.
 func DownloadFile(ctx context.Context, fromURL, toPath, expectedType string, timeout time.Duration) error {
 	if globalHTTPService == nil {
 		return fmt.Errorf("HTTP service not initialized")
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
 
 	parsedURL, err := url.Parse(fromURL)

@@ -8,6 +8,46 @@ import (
 	"strings"
 )
 
+// MaxScale is the largest pixel ratio a request may ask for. The
+// renderer builds a worker pool per (style, scale) and renders scale²
+// times the pixels, so one request with an unbounded scale could ask
+// for a frame of gigabytes, and a sweep of scales for hundreds of pools.
+const MaxScale = 4
+
+// MaxStaticMapSide is the largest width or height, in logical pixels, of
+// a static map, alone or as a multistaticmap component.
+const MaxStaticMapSide = 4096
+
+// FormatError reports a format this server will not serve, or "" when
+// the request carries none or a supported one.
+//
+// The format is not only an encoder choice: Path() and BasePath()
+// interpolate it into a filesystem path, which handlePregenerateResponseBytes
+// hands to AtomicWriteFile (MkdirAll + create + rename) for
+// ?pregenerate=true. An unchecked value is therefore caller-controlled
+// input inside a path on a public, unauthenticated endpoint, and
+// EncodeImage falls back to PNG for an extension it doesn't know, so
+// nothing downstream refuses it first. /tile has always checked
+// IsValid(); the staticmap paths now check the same way.
+func (s StaticMap) FormatError() string {
+	if s.Format == nil || s.Format.IsValid() {
+		return ""
+	}
+	return "Invalid format (png, jpg, jpeg or webp)"
+}
+
+// SizeError reports a static map too large to render (width, height or
+// scale), or "" when it is within the limits.
+func (s StaticMap) SizeError() string {
+	if s.Width > MaxStaticMapSide || s.Height > MaxStaticMapSide {
+		return fmt.Sprintf("Dimensions too large (max %dx%d)", MaxStaticMapSide, MaxStaticMapSide)
+	}
+	if s.Scale > MaxScale {
+		return fmt.Sprintf("Scale too large (max %d)", MaxScale)
+	}
+	return ""
+}
+
 // StaticMap represents a static map request
 type StaticMap struct {
 	Style     string       `json:"style"`

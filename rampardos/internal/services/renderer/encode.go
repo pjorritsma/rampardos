@@ -104,8 +104,16 @@ func unpremultiplyRGBA(pix []byte) {
 			continue
 		}
 		ai := uint32(a)
-		pix[i+0] = byte((uint32(pix[i+0])*255 + ai/2) / ai)
-		pix[i+1] = byte((uint32(pix[i+1])*255 + ai/2) / ai)
-		pix[i+2] = byte((uint32(pix[i+2])*255 + ai/2) / ai)
+		pix[i+0] = unpremultiply(pix[i+0], ai)
+		pix[i+1] = unpremultiply(pix[i+1], ai)
+		pix[i+2] = unpremultiply(pix[i+2], ai)
 	}
+}
+
+// unpremultiply divides one premultiplied channel by alpha (1..254). A
+// channel above alpha, which GL rounding or a shader writing straight
+// colour can produce, would give more than 255 and wrap in the byte
+// conversion: a near-white edge pixel came out dark. It is clamped.
+func unpremultiply(c byte, a uint32) byte {
+	return byte(min((uint32(c)*255+a/2)/a, 255))
 }

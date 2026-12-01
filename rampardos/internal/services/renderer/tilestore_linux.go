@@ -92,17 +92,31 @@ var gzipReaders = sync.Pool{New: func() any { return new(gzip.Reader) }}
 // and an exact-size output buffer taken from the gzip ISIZE trailer
 // (the uncompressed length mod 2^32 — always the true length at tile
 // sizes), so decompression is one allocation and no growth copies.
+// maxTileBytes bounds a decompressed tile. Vector tiles run to a few
+// MB at most; a corrupt or hostile blob must not make the provider,
+// which runs on native threads, allocate gigabytes. maxTilePrealloc caps
+// what the gzip trailer may presize; a bigger tile grows the buffer.
+const (
+	maxTileBytes    = 64 << 20
+	maxTilePrealloc = 4 << 20
+)
+
 func gunzipTile(blob []byte) ([]byte, error) {
 	zr := gzipReaders.Get().(*gzip.Reader)
 	defer gzipReaders.Put(zr)
 	if err := zr.Reset(bytes.NewReader(blob)); err != nil {
 		return nil, err
 	}
-	size := binary.LittleEndian.Uint32(blob[len(blob)-4:])
-	out := make([]byte, 0, size)
-	buf := bytes.NewBuffer(out)
-	if _, err := io.Copy(buf, zr); err != nil {
+	// The trailer's ISIZE presizes the buffer, but it is unchecked data:
+	// a corrupt one claimed up to 4 GiB.
+	size := min(binary.LittleEndian.Uint32(blob[len(blob)-4:]), maxTilePrealloc)
+	buf := bytes.NewBuffer(make([]byte, 0, size))
+	n, err := io.Copy(buf, io.LimitReader(zr, maxTileBytes+1))
+	if err != nil {
 		return nil, err
+	}
+	if n > maxTileBytes {
+		return nil, fmt.Errorf("tile decompresses past %d bytes", maxTileBytes)
 	}
 	// Close validates nothing further here (CRC is checked at EOF) but
 	// keeps the reader in a Reset-able state for the pool.
@@ -403,10 +417,14 @@ func parseTileURL(u string) (z, x, y uint32, ok bool) {
 		}
 		vals[i] = uint32(v)
 	}
-	if vals[0] > 30 {
+	// x and y must lie in the zoom's pyramid. Besides refusing nonsense,
+	// that keeps tileKey unique: it packs x and y into 29 bits each, so
+	// z is capped at 29 and z0/x=2^29 no longer collides with z1/0/0.
+	z, x, y = vals[0], vals[1], vals[2]
+	if z > 29 || x >= 1<<z || y >= 1<<z {
 		return 0, 0, 0, false
 	}
-	return vals[0], vals[1], vals[2], true
+	return z, x, y, true
 }
 
 // provider is the binding resource provider shared by every worker

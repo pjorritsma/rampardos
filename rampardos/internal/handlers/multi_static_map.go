@@ -20,6 +20,22 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+const (
+	// maxMultiComponents bounds the maps in one multistaticmap.
+	maxMultiComponents = 16
+	// maxMultiPixels bounds the rendered pixels of all its maps
+	// together: the largest single staticmap (MaxStaticMapSide² at
+	// MaxScale), so a multi never costs more than one staticmap may.
+	maxMultiPixels = models.MaxStaticMapSide * models.MaxStaticMapSide * models.MaxScale * models.MaxScale
+)
+
+// renderedPixels is the pixel count a map renders: its logical size
+// times scale² (scale 0 renders as 1).
+func renderedPixels(m models.StaticMap) uint64 {
+	scale := uint64(max(m.Scale, 1))
+	return uint64(m.Width) * uint64(m.Height) * scale * scale
+}
+
 // MultiStaticMapHandler handles multi static map requests
 type MultiStaticMapHandler struct {
 	staticMapHandler *StaticMapHandler
@@ -116,6 +132,17 @@ func (h *MultiStaticMapHandler) HandleRequest(w http.ResponseWriter, r *http.Req
 }
 
 func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request, multiStaticMap models.MultiStaticMap) {
+	// Before Path(): the composite's format is interpolated into the
+	// path ?pregenerate=true writes to, so an unsupported one is
+	// refused before any path is built. Components carry their own
+	// formats into their own paths and are checked below, next to
+	// their size limits.
+	if msg := multiStaticMap.FormatError(); msg != "" {
+		services.GlobalMetrics.RecordValidationError("multistaticmap", "format")
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
+
 	path := multiStaticMap.Path()
 	startTime := time.Now()
 
@@ -149,12 +176,42 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	// Collect all maps to generate
+	// Collect all maps to generate. Components skip the single
+	// staticmap handler's validation, so the size limits are checked
+	// here: an unbounded scale or size would let one request render a
+	// frame of gigabytes. Each component's format is checked for the
+	// same reason: a component has its own Path() and BasePath(), so
+	// its format reaches a filesystem path of its own.
 	var mapsToGenerate []models.StaticMap
+	var totalPixels uint64
 	for _, grid := range multiStaticMap.Grid {
 		for _, m := range grid.Maps {
+			if msg := m.Map.FormatError(); msg != "" {
+				services.GlobalMetrics.RecordValidationError("multistaticmap", "format")
+				http.Error(w, msg, http.StatusBadRequest)
+				return
+			}
+			if msg := m.Map.SizeError(); msg != "" {
+				services.GlobalMetrics.RecordError("multistaticmap", sizeErrorLabel(m.Map))
+				http.Error(w, msg, http.StatusBadRequest)
+				return
+			}
 			mapsToGenerate = append(mapsToGenerate, m.Map)
+			totalPixels += renderedPixels(m.Map)
 		}
+	}
+	// Each component passing SizeError is not enough: their number was
+	// unbounded, and eight maximal ones asked for ~8 GiB. A multi may
+	// cost at most what the largest single staticmap does.
+	if len(mapsToGenerate) > maxMultiComponents {
+		services.GlobalMetrics.RecordError("multistaticmap", "too_many_maps")
+		http.Error(w, fmt.Sprintf("Too many maps (max %d)", maxMultiComponents), http.StatusBadRequest)
+		return
+	}
+	if totalPixels > maxMultiPixels {
+		services.GlobalMetrics.RecordError("multistaticmap", "dimensions_too_large")
+		http.Error(w, fmt.Sprintf("Maps too large together (max %d rendered pixels)", uint64(maxMultiPixels)), http.StatusBadRequest)
+		return
 	}
 	mapCount := len(mapsToGenerate)
 

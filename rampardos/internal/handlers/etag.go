@@ -44,6 +44,12 @@ func BumpContentVersion() {
 	contentVersionEpoch.Add(1)
 }
 
+// ContentVersion returns the current content-version epoch. The admin
+// styles page puts it in its preview URLs so a reload refreshes them.
+func ContentVersion() int64 {
+	return contentVersionEpoch.Load()
+}
+
 // contentETag returns an HTTP-compatible (quoted) ETag for a content-
 // addressable path. The contract: same path + same version namespace
 // ⇒ same ETag. This is what makes If-None-Match serve 304 without

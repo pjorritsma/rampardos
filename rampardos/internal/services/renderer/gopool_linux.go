@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/lenisko/rampardos/internal/fileutil"
+	"github.com/lenisko/rampardos/internal/models"
 	"github.com/lenisko/rampardos/internal/services"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/sync/semaphore"
@@ -52,7 +53,10 @@ type GoPoolRenderer struct {
 	// store is the process-wide tile provider backing every worker's
 	// resource-provider callback: one SQLite pool + one tile LRU instead
 	// of a native MBTilesFileSource per worker runtime. Nil when
-	// RENDERER_TILE_PROVIDER=off (falls back to mbtiles:// sources).
+	// RENDERER_TILE_PROVIDER=off (falls back to mbtiles:// sources), or
+	// until a dataset can be opened: a server that starts without one
+	// opens the store on a later ReloadStyles. Guarded by mu, with
+	// ambientCacheBytes, since it can change after construction.
 	store *TileStore
 
 	// device is the offscreen graphics device every worker's session
@@ -62,6 +66,10 @@ type GoPoolRenderer struct {
 	// ambientCacheBytes is each worker runtime's mbgl ambient cache
 	// budget; negative leaves mbgl's default.
 	ambientCacheBytes int64
+
+	// slotTimeout bounds the wait for a global render slot (the render
+	// timeout; see acquireGlobal).
+	slotTimeout time.Duration
 
 	mu     sync.RWMutex
 	pools  map[string]*goStylePool
@@ -134,39 +142,17 @@ func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 	// is the kill switch back to the native mbtiles source, and a store
 	// that fails to open degrades the same way rather than blocking boot.
 	var store *TileStore
-	if os.Getenv("RENDERER_TILE_PROVIDER") != "off" {
-		cacheMB := 64
-		if v, err := strconv.Atoi(os.Getenv("RENDERER_TILE_CACHE_MB")); err == nil && v > 0 {
-			cacheMB = v
-		}
-		st, err := newTileStore(cfg.MbtilesFile, int64(cacheMB)<<20)
+	if tileProviderOn() {
+		st, tj, err := openTileStore(cfg.MbtilesFile)
 		if err != nil {
-			slog.Warn("Tile provider disabled: store open failed; falling back to native mbtiles source", "error", err)
-		} else if tj, err := st.TileJSON(); err != nil {
-			slog.Warn("Tile provider disabled: dataset metadata unusable; falling back to native mbtiles source", "error", err)
-			st.Close()
+			slog.Warn("Tile provider disabled: falling back to native mbtiles source until a reload opens a dataset", "error", err)
 		} else {
 			cfg.TileJSON = tj
 			store = st
-			slog.Info("Tile provider active", "mbtiles", cfg.MbtilesFile, "cacheMB", cacheMB, "maxzoom", tj["maxzoom"])
+			slog.Info("Tile provider active", "mbtiles", cfg.MbtilesFile, "maxzoom", tj["maxzoom"])
 		}
 	}
-
-	// mbgl keeps an ambient cache per runtime: each worker holds its own
-	// copy of every tile it fetched and, before using one, asks the
-	// provider to revalidate it, which the provider answers by resending
-	// the tile. With the provider active its LRU already serves every
-	// worker, so the ambient cache costs a duplicate per worker and a
-	// second delivery for nothing. RENDERER_AMBIENT_CACHE_MB re-enables
-	// it for a local style that pulls remote sources. Negative leaves
-	// mbgl's default (the native mbtiles path bypasses the cache anyway).
-	ambientCacheBytes := int64(-1)
-	if store != nil {
-		ambientCacheBytes = 0
-	}
-	if v, err := strconv.Atoi(os.Getenv("RENDERER_AMBIENT_CACHE_MB")); err == nil && v >= 0 {
-		ambientCacheBytes = int64(v) << 20
-	}
+	ambientCacheBytes := ambientCacheFor(store != nil)
 
 	// One offscreen device serves every worker: the library creates its
 	// EGL display (surfaceless Mesa first) and gives each session its own
@@ -185,6 +171,7 @@ func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 		device:            device,
 		cfg:               cfg,
 		sem:               semaphore.NewWeighted(int64(cfg.PoolSize)),
+		slotTimeout:       cfg.RenderTimeout,
 		store:             store,
 		ambientCacheBytes: ambientCacheBytes,
 		pools:             make(map[string]*goStylePool),
@@ -195,10 +182,63 @@ func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 	return r, nil
 }
 
+// tileProviderOn reports whether RENDERER_TILE_PROVIDER leaves the shared
+// tile provider on (the default).
+func tileProviderOn() bool { return os.Getenv("RENDERER_TILE_PROVIDER") != "off" }
+
+// openTileStore opens the shared tile provider on mbtiles, with its LRU
+// sized by RENDERER_TILE_CACHE_MB, and returns it with the dataset's
+// TileJSON.
+func openTileStore(mbtiles string) (*TileStore, map[string]any, error) {
+	cacheMB := 64
+	if v, err := strconv.Atoi(os.Getenv("RENDERER_TILE_CACHE_MB")); err == nil && v > 0 {
+		cacheMB = v
+	}
+	st, err := newTileStore(mbtiles, int64(cacheMB)<<20)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store open failed: %w", err)
+	}
+	tj, err := st.TileJSON()
+	if err != nil {
+		st.Close()
+		return nil, nil, fmt.Errorf("dataset metadata unusable: %w", err)
+	}
+	return st, tj, nil
+}
+
+// ambientCacheFor is each worker runtime's mbgl ambient cache budget.
+// mbgl keeps an ambient cache per runtime: each worker holds its own
+// copy of every tile it fetched and, before using one, asks the
+// provider to revalidate it, which the provider answers by resending
+// the tile. With the provider active its LRU already serves every
+// worker, so the ambient cache costs a duplicate per worker and a
+// second delivery for nothing. RENDERER_AMBIENT_CACHE_MB re-enables
+// it for a local style that pulls remote sources. Negative leaves
+// mbgl's default (the native mbtiles path bypasses the cache anyway).
+func ambientCacheFor(provider bool) int64 {
+	if v, err := strconv.Atoi(os.Getenv("RENDERER_AMBIENT_CACHE_MB")); err == nil && v >= 0 {
+		return int64(v) << 20
+	}
+	if provider {
+		return 0
+	}
+	return -1
+}
+
+// acquireGlobal takes a global render slot. The wait is bounded by the
+// render timeout, as dispatch's wait for a worker is: tile and static-map
+// renders run on a context without a deadline (singleflight,
+// WithoutCancel), so with every slot busy they would otherwise queue
+// forever instead of failing with a deadline error (a 504).
 func (r *GoPoolRenderer) acquireGlobal(ctx context.Context) error {
 	start := time.Now()
+	if r.slotTimeout > 0 { // always set by NewGoPoolRenderer
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.slotTimeout)
+		defer cancel()
+	}
 	if err := r.sem.Acquire(ctx, 1); err != nil {
-		return err
+		return fmt.Errorf("renderer: no render slot free within %s: %w", r.slotTimeout, err)
 	}
 	if services.GlobalMetrics != nil {
 		services.GlobalMetrics.RecordRendererGlobalAcquire(time.Since(start).Seconds())
@@ -322,6 +362,9 @@ func (r *GoPoolRenderer) loadPool(rcfg Config, gen uint64, id string, ratio int)
 	r.prepMu.Lock()
 	r.mu.RLock()
 	stale := r.gen != gen
+	// The store changes only together with gen (ReloadStyles), so at a
+	// current gen it is the one this config's TileJSON describes.
+	store, ambientCacheBytes := r.store, r.ambientCacheBytes
 	r.mu.RUnlock()
 	if stale {
 		r.prepMu.Unlock()
@@ -335,9 +378,9 @@ func (r *GoPoolRenderer) loadPool(rcfg Config, gen uint64, id string, ratio int)
 	zoomAdj := styleZoomOffset(raw)
 
 	cfg := goStylePoolConfig{
-		store:             r.store,
+		store:             store,
 		device:            r.device,
-		ambientCacheBytes: r.ambientCacheBytes,
+		ambientCacheBytes: ambientCacheBytes,
 		styleID:           id,
 		scaleLabel:        strconv.Itoa(ratio),
 		viewportZoomAdj:   zoomAdj,
@@ -399,6 +442,11 @@ func prepareStyleFiles(rcfg Config, id string) (raw []byte, preparedPath string,
 func (r *GoPoolRenderer) getOrCreatePool(styleID string, scale uint8) (*goStylePool, error) {
 	if scale < 1 {
 		scale = 1
+	}
+	// Handlers refuse larger scales; this is the backstop, since each
+	// scale is its own pool and renders scale² times the pixels.
+	if scale > models.MaxScale {
+		return nil, fmt.Errorf("renderer: scale %d exceeds the maximum of %d", scale, models.MaxScale)
 	}
 	key := poolKey(styleID, scale)
 
@@ -487,35 +535,63 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 	// before preparing styles so the inline TileJSON matches the new
 	// dataset's zoom range and the tile cache drops stale blobs.
 	var tileJSON map[string]any
-	if r.store != nil {
+	var opened *TileStore
+	r.mu.RLock()
+	store, mbtiles := r.store, r.cfg.MbtilesFile
+	r.mu.RUnlock()
+	if store != nil {
 		// Reopen swaps only once the new dataset's TileJSON is built, so
 		// on failure the store and the pools both stay on the old dataset.
-		if tj, err := r.store.Reopen(); err != nil {
+		if tj, err := store.Reopen(); err != nil {
 			slog.Error("Reload: tile store reopen failed; keeping the previous dataset", "error", err)
 		} else {
 			tileJSON = tj
 		}
+	} else if tileProviderOn() {
+		// A server that started without a dataset (a fresh install) has
+		// no store; without opening one here it would stay on the native
+		// mbtiles path, with per-worker ambient caches, until a restart.
+		if st, tj, err := openTileStore(mbtiles); err != nil {
+			slog.Warn("Reload: tile provider still disabled; using the native mbtiles source", "error", err)
+		} else {
+			opened, tileJSON = st, tj
+		}
 	}
 	r.mu.Lock()
+	if opened != nil {
+		if r.closed {
+			r.mu.Unlock()
+			opened.Close()
+			return errRendererClosed
+		}
+		r.store = opened
+		r.ambientCacheBytes = ambientCacheFor(true)
+		slog.Info("Tile provider active", "mbtiles", mbtiles, "maxzoom", tileJSON["maxzoom"])
+	}
 	if tileJSON != nil {
 		r.cfg.TileJSON = tileJSON
 	}
 	r.gen++
 	rcfg, gen := r.cfg, r.gen
 	keys := make([]string, 0, len(r.pools))
-	for key := range r.pools {
+	prevPools := make(map[string]*goStylePool, len(r.pools))
+	for key, p := range r.pools {
 		keys = append(keys, key)
+		prevPools[key] = p
 	}
 	r.mu.Unlock()
 
 	built := make(map[string]*goStylePool, len(keys))
-	var removed []string
-	for _, key := range keys {
+	var removed, unbuilt []string
+	for i, key := range keys {
 		if ctx.Err() != nil {
-			for _, p := range built {
-				p.close()
-			}
-			return ctx.Err()
+			// The store and gen have already moved to the new dataset, so
+			// the pools not rebuilt yet must not keep serving: they hold
+			// tiles of the old one. Swap in what was built and drop the
+			// rest; getOrCreatePool rebuilds them from the current config.
+			unbuilt = keys[i:]
+			slog.Warn("Reload: ran out of time; dropping the pools not rebuilt yet", "dropped", len(unbuilt), "error", ctx.Err())
+			break
 		}
 		styleID, ratio := parsePoolKey(key)
 		pool, err := r.loadPool(rcfg, gen, styleID, ratio)
@@ -560,11 +636,22 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 			delete(r.pools, key)
 		}
 	}
+	// An unbuilt key may already hold a pool getOrCreatePool built from
+	// the new config meanwhile; drop only the pool the reload started with.
+	for _, key := range unbuilt {
+		if prev, ok := r.pools[key]; ok && prev == prevPools[key] {
+			old = append(old, prev)
+			delete(r.pools, key)
+		}
+	}
 	r.mu.Unlock()
 
 	// Closing waits for each old worker's in-flight render to finish.
 	for _, p := range old {
 		p.close()
+	}
+	if unbuilt != nil {
+		return ctx.Err()
 	}
 	return nil
 }
@@ -578,6 +665,9 @@ func (r *GoPoolRenderer) Close() error {
 	r.closed = true
 	pools := r.pools
 	r.pools = map[string]*goStylePool{}
+	// Read under mu: a reload may have opened the store after
+	// construction. Once closed is set, no reload installs another.
+	store := r.store
 	r.mu.Unlock()
 
 	for _, pool := range pools {
@@ -591,8 +681,8 @@ func (r *GoPoolRenderer) Close() error {
 	if err := r.device.Release(); err != nil {
 		slog.Warn("renderer: release offscreen device", "error", err)
 	}
-	if r.store != nil {
-		r.store.Close()
+	if store != nil {
+		store.Close()
 	}
 	return nil
 }

@@ -45,6 +45,17 @@ func (m *MultiStaticMap) GetFormat() ImageFormat {
 	return GetDefaultImageFormat()
 }
 
+// FormatError reports a format this server will not serve, or "" when
+// the request carries none or a supported one. Same contract and same
+// reason as StaticMap.FormatError: Path() interpolates the value into
+// the path that ?pregenerate=true writes to.
+func (m MultiStaticMap) FormatError() string {
+	if m.Format == nil || m.Format.IsValid() {
+		return ""
+	}
+	return "Invalid format (png, jpg, jpeg or webp)"
+}
+
 // Path returns the cache path for this multi static map. The extension
 // derives from GetFormat(), so changing the default image format or
 // override-client-format setting propagates to the cache key.

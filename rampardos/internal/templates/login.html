@@ -1,0 +1,71 @@
+{{template "base" .}}
+
+{{define "content"}}
+<div class="login-page">
+    <div class="login-card">
+        <div class="login-brand"><span class="brand-mark"><i class="fas fa-map-marked-alt"></i></span> Rampardos</div>
+        <div class="card shadow-sm">
+            <div class="card-body p-4">
+                {{if .Disabled}}
+                <h1 class="h5 mb-3">Dashboard disabled</h1>
+                <p class="text-body-secondary mb-0">
+                    Set <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code> and restart the server to enable the admin dashboard.
+                </p>
+                {{else}}
+                <h1 class="h5 mb-1">Sign in</h1>
+                <p class="text-body-secondary small mb-4">Admin dashboard for tiles, styles and templates.</p>
+                {{if .Error}}
+                <div class="alert alert-danger py-2" role="alert">
+                    <i class="fas fa-exclamation-circle"></i> {{.Error}}
+                </div>
+                {{end}}
+                <form method="POST" action="/admin/login" autocomplete="on">
+                    <input type="hidden" name="next" value="{{.Next}}">
+                    <div class="mb-3">
+                        <label for="username" class="form-label">Username</label>
+                        <input type="text" class="form-control" id="username" name="username" value="{{.Username}}"
+                               autocomplete="username" autocapitalize="none" spellcheck="false" required {{if not .Username}}autofocus{{end}}>
+                    </div>
+                    <div class="mb-4">
+                        <label for="password" class="form-label">Password</label>
+                        <div class="input-group">
+                            <input type="password" class="form-control" id="password" name="password"
+                                   autocomplete="current-password" required {{if .Username}}autofocus{{end}}>
+                            <button class="btn btn-outline-secondary" type="button" id="togglePassword" aria-label="Show password" title="Show password">
+                                <i class="fas fa-eye"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100" id="loginSubmit">Sign in</button>
+                </form>
+                {{end}}
+            </div>
+        </div>
+        <div class="login-foot">
+            <button class="btn btn-sm btn-ghost" type="button" onclick="toggleTheme()" aria-label="Toggle light/dark theme">
+                <i id="themeIcon" class="fas fa-adjust"></i> Theme
+            </button>
+        </div>
+    </div>
+</div>
+<script>
+    (function () {
+        var toggle = document.getElementById('togglePassword');
+        if (toggle) {
+            toggle.addEventListener('click', function () {
+                var input = document.getElementById('password');
+                var show = input.type === 'password';
+                input.type = show ? 'text' : 'password';
+                toggle.querySelector('i').className = show ? 'fas fa-eye-slash' : 'fas fa-eye';
+                toggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+            });
+        }
+        var form = document.querySelector('form[action="/admin/login"]');
+        if (form) {
+            form.addEventListener('submit', function () {
+                setBusy(document.getElementById('loginSubmit'), true, 'Signing in…');
+            });
+        }
+    })();
+</script>
+{{end}}

@@ -28,10 +28,18 @@
 {{end}}
 
 {{define "content"}}
-<h1 align="center">Add External Style</h1>
-<br>
-<div style="width:90%; margin-left: 5%; margin-right: 5%">
-    <form onsubmit="return addExternalStyle()">
+<div class="page-header">
+    <div>
+        <h1>Add external style</h1>
+        <p class="page-subtitle">Proxy any XYZ raster tile service as a style.</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-outline-secondary" href="/admin/styles"><i class="fas fa-arrow-left"></i> Styles</a>
+    </div>
+</div>
+<div class="card form-narrow">
+    <div class="card-body p-4">
+<form onsubmit="return addExternalStyle()">
         <div class="mb-3">
             <label for="id" class="form-label">Style ID</label>
             <input type="text" class="form-control" id="id" name="id" required>
@@ -43,10 +51,11 @@
         <div class="mb-3">
             <label for="url" class="form-label">Tile URL Template</label>
             <input type="text" class="form-control" id="url" name="url" placeholder="https://example.com/{z}/{x}/{y}.png" required>
-            <small class="form-text text-muted">Use {z}, {x}, {y}, {scale}, {@scale}, {format} as placeholders</small>
+            <div class="form-text">Use {z}, {x}, {y}, {scale}, {@scale}, {format} as placeholders</div>
         </div>
         <button type="submit" class="btn btn-primary">Add</button>
-        <a href="/admin/styles" class="btn btn-secondary">Cancel</a>
+        <a href="/admin/styles" class="btn btn-outline-secondary">Cancel</a>
     </form>
+    </div>
 </div>
 {{end}}

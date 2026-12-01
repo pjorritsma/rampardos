@@ -34,6 +34,13 @@ func (s *StatsController) TileServed(isNew bool, path, style string) {
 	s.recordTile(isNew, style)
 }
 
+// TileSeeded touches a tile the seeder found already cached, so the
+// cache cleaner keeps it, without counting it as served (see
+// TileHandler.SeedTile).
+func (s *StatsController) TileSeeded(path string) {
+	s.fileToucher.Touch(path)
+}
+
 // StaticMapServed records a static map being served
 func (s *StatsController) StaticMapServed(isNew bool, path, style string) {
 	if !isNew {

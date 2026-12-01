@@ -8,11 +8,12 @@
     font-family: monospace;
   }
   .editor-container {
-    border: 1px solid #ced4da;
+    border: 1px solid var(--bs-border-color);
     border-radius: 0.25rem;
   }
 </style>
 {{end}} {{define "scripts"}}
+{{template "ace"}}
 <script>
   var leafEditor, qtEditor;
   var convertTimeout = null;
@@ -146,10 +147,17 @@
 
 </script>
 {{end}} {{define "content"}}
-<h1 align="center">Convert Leaf to Jet</h1>
-<br />
-<div style="width: 90%; margin-left: 5%; margin-right: 5%">
-  <div class="container-fluid">
+<div>
+  <div class="page-header">
+    <div>
+      <h1>Convert Leaf to Jet</h1>
+      <p class="page-subtitle">Paste a legacy Leaf template; the Jet version appears on the right.</p>
+    </div>
+    <div class="page-actions">
+      <a class="btn btn-outline-secondary" href="/admin/templates"><i class="fas fa-arrow-left"></i> Templates</a>
+    </div>
+  </div>
+  <div>
     <div class="row">
       <div class="col-md-6">
         <div class="mb-3">
@@ -188,6 +196,7 @@
             <strong>Syntax Reference</strong>
           </div>
           <div class="card-body">
+            <div class="table-responsive">
             <table class="table table-sm table-bordered">
               <thead>
                 <tr>
@@ -264,6 +273,7 @@
                 </tr>
               </tbody>
             </table>
+            </div>
             <p class="text-info mb-0">
               <i class="fas fa-info-circle"></i>
               <strong>Note:</strong> Jet complete syntax docs are <a href="https://github.com/CloudyKit/jet/blob/master/docs/syntax.md" target="_blank">here.</a>

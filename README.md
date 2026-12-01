@@ -46,7 +46,7 @@ After it finishes:
 
 The setup script deliberately does not handle the mbtiles step itself:
 MapTiler URLs are short-lived and single-use, and the admin UI's
-WebSocket downloader handles progress reporting + activation more
+background downloader handles progress reporting + activation more
 robustly than `curl` in a shell script.
 
 ### Overrides
@@ -117,8 +117,9 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `PORT` | HTTP server port | `9000` |
 | `HOSTNAME` | HTTP bind hostname | `0.0.0.0` |
 | `REQUEST_TIMEOUT` | Per-request deadline (Go duration: `10s`, `2m`, …) | `10s` |
-| `ADMIN_USERNAME` | Admin basic-auth username (empty disables dashboard) | — |
-| `ADMIN_PASSWORD` | Admin basic-auth password | — |
+| `ADMIN_USERNAME` | Admin dashboard username (empty disables dashboard) | — |
+| `ADMIN_PASSWORD` | Admin dashboard password | — |
+| `ADMIN_SESSION_TTL` | How long an admin login lasts (Go duration) | `12h` |
 | `PREVIEW_LATITUDE` | Admin /styles preview centre | `52.5200` |
 | `PREVIEW_LONGITUDE` | Admin /styles preview centre | `13.4050` |
 | `DEFAULT_IMAGE_FORMAT` | `png`, `jpeg`, or `webp` | `png` |
@@ -145,6 +146,8 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `RENDERER_TILE_CACHE_MB` | RAM budget for decompressed vector tiles shared by all renderer workers | `64` |
 | `RENDERER_AMBIENT_CACHE_MB` | Per-worker maplibre resource cache. Leave unset unless a local style pulls remote (non-mbtiles) sources | `0` while the tile store is active |
 | `EXPERIMENTAL_G_SAT` | Register a built-in Google Satellite external style | `true` |
+| `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
+| `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
 | `PPROF_ENABLED` | Mount `/debug/pprof` for live profiling | `false` |
 
 The image also sets `MALLOC_ARENA_MAX=64` and `GOMEMLIMIT=1GiB`. Fewer
@@ -213,6 +216,7 @@ Runtime dependencies (bundled inside the docker image):
 | --- | --- | --- |
 | GET | `/styles` | List available styles |
 | GET | `/tile/{style}/{z}/{x}/{y}/{scale}/{format}` | Get a tile |
+| GET | `/tile/{style}.json` | TileJSON for a style (`?scale=`, `?format=`, `?tileSize=256`) |
 | GET / POST | `/staticmap` | Generate a static map (query params or JSON body) |
 | GET / POST | `/staticmap/{template}` | Render a static map from a saved template |
 | GET | `/staticmap/pregenerated/{id}` | Serve a previously-pregenerated static map |
@@ -227,11 +231,30 @@ either set `tileSize: 512, zoomOffset: -1`, or request
 `?tileSize=256` to get a 256×256 tile (512×512 at `scale=2`) with
 labels sized for a 256-px slot. `tileSize=256` is local styles only.
 
-### Admin (basic auth)
+Clients that read TileJSON (MapLibre GL, OpenLayers, QGIS) can point at
+`/tile/{style}.json` instead of building the URL: it carries the tile
+URL, `tileSize`, and for local styles the active datasets' bounds and
+attribution. Behind a reverse proxy that rewrites the host, set
+`PUBLIC_URL`.
+
+### Admin dashboard
 
 Gated by `ADMIN_USERNAME` / `ADMIN_PASSWORD`. UI under `/admin/...`,
-JSON / WebSocket API under `/admin/api/...`. Full route table:
+JSON API under `/admin/api/...`. Full route table:
 `rampardos/cmd/server/main.go`.
+
+Browsers sign in at `/admin/login` and get a session cookie that lasts
+`ADMIN_SESSION_TTL`; *Log out* in the settings menu ends it. Sessions
+are kept in memory, so a restart signs everyone out. Scripts can keep
+sending HTTP Basic credentials (`curl -u user:pass …`) with each
+request. Five failed logins from one IP within 15 minutes lock that IP
+out for the rest of the window. Cross-site `POST`/`PUT`/`DELETE`
+requests to `/admin` are refused (CSRF protection).
+
+The per-IP limit uses the client address after `X-Forwarded-For` /
+`X-Real-IP`, so expose the dashboard only through a proxy that sets
+those headers itself, and serve it over HTTPS: the password and the
+session cookie travel with every request.
 
 - `/admin/stats` — cache and request stats
 - `/admin/datasets` — upload, activate, combine, reload mbtiles

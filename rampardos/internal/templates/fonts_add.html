@@ -1,16 +1,25 @@
 {{template "base" .}}
 
 {{define "content"}}
-<h1 align="center">Add Font</h1>
-<br>
-<div style="width:90%; margin-left: 5%; margin-right: 5%">
-    <form action="/admin/api/fonts/add" method="POST" enctype="multipart/form-data">
+<div class="page-header">
+    <div>
+        <h1>Upload font</h1>
+        <p class="page-subtitle">TTF or OTF files. Glyphs are generated in the background.</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-outline-secondary" href="/admin/fonts"><i class="fas fa-arrow-left"></i> Fonts</a>
+    </div>
+</div>
+<div class="card form-narrow">
+    <div class="card-body p-4">
+<form action="/admin/api/fonts/add" method="POST" enctype="multipart/form-data">
         <div class="mb-3">
             <label for="file" class="form-label">Font File (.ttf, .otf)</label>
             <input type="file" class="form-control" id="file" name="file" accept=".ttf,.otf" required>
         </div>
         <button type="submit" class="btn btn-primary">Upload</button>
-        <a href="/admin/fonts" class="btn btn-secondary">Cancel</a>
+        <a href="/admin/fonts" class="btn btn-outline-secondary">Cancel</a>
     </form>
+    </div>
 </div>
 {{end}}

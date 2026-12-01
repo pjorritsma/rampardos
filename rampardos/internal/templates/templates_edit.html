@@ -45,6 +45,7 @@
 {{end}}
 
 {{define "scripts"}}
+{{template "ace"}}
 <script>
     var requestId = 0
     var testDataEditor
@@ -363,10 +364,17 @@
 
 {{define "content"}}
 <textarea id="server-test-data" style="display:none">{{.TestData}}</textarea>
-<h1 align="center">{{.PageName}}</h1>
-<br>
-<div style="width:90%; margin-left: 5%; margin-right: 5%">
-    <div class="container-fluid">
+<div>
+    <div class="page-header">
+        <div>
+            <h1>{{.PageName}}</h1>
+            <p class="page-subtitle">Edit the Jet template and check it against test data in a live preview.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-outline-secondary" href="/admin/templates"><i class="fas fa-arrow-left"></i> Templates</a>
+        </div>
+    </div>
+    <div>
         <form onsubmit="return saveTemplate()">
             <!-- Desktop Layout -->
             <div class="row desktop-layout">
@@ -376,13 +384,13 @@
                         <input id="name" maxlength="50" type="text" class="form-control" name="name" value="{{.TemplateName}}" required>
                     </div>
                     <div class="mb-3">
-                        <div class="d-flex justify-content-between align-items-center mb-1">
-                            <div>
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+                            <div class="d-flex align-items-center gap-2">
                                 <span>Template Content</span>
-                                <button type="button" class="btn btn-outline-info btn-sm ms-2" data-bs-toggle="modal" data-bs-target="#syntaxModal"><i class="fas fa-code"></i> Syntax</button>
+                                <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#syntaxModal"><i class="fas fa-code"></i> Syntax</button>
                             </div>
-                            <div>
-                                <select id="version-select" class="form-select form-select-sm d-inline-block me-2" style="width: auto;" onchange="loadVersion(this.value)" disabled>
+                            <div class="d-flex align-items-center gap-2">
+                                <select id="version-select" class="form-select form-select-sm" style="width: auto;" onchange="loadVersion(this.value)" disabled>
                                     <option value="">-- Previous Versions --</option>
                                 </select>
                                 <button id="submit" type="submit" class="btn btn-primary btn-sm">Save Template</button>
@@ -431,13 +439,13 @@
                     </div>
                 </div>
                 <div class="mb-3">
-                    <div class="d-flex justify-content-between align-items-center mb-1">
-                        <div>
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+                        <div class="d-flex align-items-center gap-2">
                             <span>Template Content</span>
-                            <button type="button" class="btn btn-outline-info btn-sm ms-2" data-bs-toggle="modal" data-bs-target="#syntaxModal"><i class="fas fa-code"></i> Syntax</button>
+                            <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#syntaxModal"><i class="fas fa-code"></i> Syntax</button>
                         </div>
-                        <div>
-                            <select id="version-select-mobile" class="form-select form-select-sm d-inline-block me-2" style="width: auto;" onchange="loadVersion(this.value)" disabled>
+                        <div class="d-flex align-items-center gap-2">
+                            <select id="version-select-mobile" class="form-select form-select-sm" style="width: auto;" onchange="loadVersion(this.value)" disabled>
                                 <option value="">-- Previous Versions --</option>
                             </select>
                             <button type="submit" class="btn btn-primary btn-sm">Save Template</button>
@@ -469,6 +477,7 @@
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
+                <div class="table-responsive">
                 <table class="table table-sm table-bordered">
                     <thead>
                         <tr>
@@ -570,6 +579,7 @@
                         </tr>
                     </tbody>
                 </table>
+                </div>
                 <p class="text-info mb-0">
                     <i class="fas fa-info-circle"></i>
                     <strong>Note:</strong> Full Jet syntax docs: <a href="https://github.com/CloudyKit/jet/blob/master/docs/syntax.md" target="_blank">github.com/CloudyKit/jet</a>
