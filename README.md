@@ -180,26 +180,23 @@ compress well on vector maps but make satellite imagery 35–50% larger.
 
 For development. Production users should pull the docker image.
 
-The renderer is Linux-only: it links upstream's prebuilt
-`libmaplibre-native-c.so` through cgo and pkg-config (the binding's
-`mln_pkgconfig` build tag; Go rejects the release's static preset
-modules for the LLVM bitcode they carry). On Linux:
+The renderer is Linux-only: it links
+[maplibre-native-ffi](https://github.com/maplibre/maplibre-native-ffi)'s
+C library statically, from the release's preset Go module, so a Linux
+build with cgo needs nothing else:
 
 ```bash
-make fetch-ffi          # download the maplibre-native-ffi release
-make build-go-renderer  # build rampardos against it
+make build-go-renderer
 ```
 
 On other platforms `go build ./cmd/server` compiles but cannot
 render; build and test in Docker instead
 (`docker build --target rampardos-test .`, or
-`scripts/rtest.sh <tag> -tags renderer_integration,mln_pkgconfig ./internal/services/renderer/`
+`scripts/rtest.sh <tag> -tags renderer_integration ./internal/services/renderer/`
 for the renderer integration tests).
 
 Runtime dependencies (bundled inside the docker image):
 
-- `libmaplibre-native-c.so` from
-  [maplibre-native-ffi](https://github.com/maplibre/maplibre-native-ffi)
 - Mesa's EGL and llvmpipe software renderer (no GPU or display needed)
 - `tippecanoe`'s `tile-join` for combining mbtiles
 - `build-glyphs` (from `fontnik`) — only needed if uploading fonts via

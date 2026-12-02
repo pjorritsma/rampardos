@@ -77,5 +77,9 @@ gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c h1:Hei/4ADfdWqJk1ZMxUNpqntN
 gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c/go.mod h1:JHkPIbrfpd72SG/EVd6muEfDQjcINNoR0C8j2r3qZ4Q=
 gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
 gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
-maplibre.org/maplibre-native-ffi v0.202611.0 h1:cut00I1fio563JphFXz5O1LIHbOBuinE8sXAQEuydHI=
-maplibre.org/maplibre-native-ffi v0.202611.0/go.mod h1:5vHU0HKv7i2XScEMJzH/nWC5qhwaN3d/drKhijN4W0U=
+maplibre.org/maplibre-native-ffi v0.202612.0 h1:46zO8+8tyPLxRmjy65vs1plj4Bqb6MKM1nm8YsYIRC0=
+maplibre.org/maplibre-native-ffi v0.202612.0/go.mod h1:5vHU0HKv7i2XScEMJzH/nWC5qhwaN3d/drKhijN4W0U=
+maplibre.org/maplibre-native-ffi/go-native/linux-gnu-arm64 v0.202612.0 h1:zbpTHwvSLLOfmhawsZMxWNcH4SWqHsk5DoZG6BH7yzY=
+maplibre.org/maplibre-native-ffi/go-native/linux-gnu-arm64 v0.202612.0/go.mod h1:zovSJwEa9klOXwUgPwHcBgtClKAmEoYTQ8d9h296zkA=
+maplibre.org/maplibre-native-ffi/go-native/linux-gnu-x64 v0.202612.0 h1:NOWGPP8RIpxQIeDWVVLDS0zxZ8bbfLvqsjsdgJwDenU=
+maplibre.org/maplibre-native-ffi/go-native/linux-gnu-x64 v0.202612.0/go.mod h1:1yKCgPLkWMz0OnNdGbIBsp/M27Wz2X7TI+IVW3IHyKM=

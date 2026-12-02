@@ -113,7 +113,7 @@ func main() {
 	localStyleIDs, _ := rendererCfg.DiscoverStyles()
 
 	// The in-process Go renderer is the only backend. It requires a
-	// Linux build with CGO and libmaplibre-native-c.so; elsewhere the
+	// Linux build with CGO (it links maplibre-native-c statically); elsewhere the
 	// stub returns a clear error rather than silently degrading.
 	renderEngine, err := renderer.NewGoPoolRenderer(rendererCfg)
 	if err != nil {

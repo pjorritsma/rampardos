@@ -1,7 +1,7 @@
 //go:build !linux
 
-// Stub for non-Linux builds. The renderer needs EGL and links
-// libmaplibre-native-c.so, both of which are Linux-only here — the
+// Stub for non-Linux builds. The renderer needs EGL and links the
+// linux-gnu preset of maplibre-native-c, both Linux-only here — the
 // deployment target is a Linux container and macOS development runs in
 // Docker. Keeping this stub means the rest of the package (and the rest of
 // the repo) still compiles and tests on a developer Mac; only the renderer

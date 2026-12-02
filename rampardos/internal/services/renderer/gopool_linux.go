@@ -1,6 +1,7 @@
 // Package renderer's in-process implementation, driving maplibre-native
-// through its C ABI. Linux-only: it needs EGL and links
-// libmaplibre-native-c.so. The _linux suffix is the whole constraint —
+// through its C ABI. Linux-only: it renders through Mesa's EGL and links
+// the release's linux-gnu preset (native_linux.go). The _linux suffix is
+// the whole constraint —
 // non-Linux builds get the stub in gopool_other.go.
 //
 // Per-pool internals are plain worker goroutines: with the binding's
@@ -55,9 +56,9 @@ type GoPoolRenderer struct {
 	// RENDERER_TILE_PROVIDER=off (falls back to mbtiles:// sources).
 	store *TileStore
 
-	// device is the offscreen graphics device every worker's session
+	// device is the GPU device every worker's session
 	// renders on. It outlives every pool: released by Close only.
-	device *maplibre.OffscreenDeviceHandle
+	device *maplibre.GPUDeviceHandle
 
 	// ambientCacheBytes is each worker runtime's mbgl ambient cache
 	// budget; negative leaves mbgl's default.
@@ -114,7 +115,7 @@ func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 
 	// Catch a wrong-variant FFI at process start, not at first render.
 	if !maplibre.SupportedRenderBackendMask().Has(maplibre.RenderBackendFlagOpenGL) {
-		return nil, fmt.Errorf("renderer: linked FFI does not advertise OpenGL backend; expected the linux-gnu-<arch>-egl preset (see native_linux.go)")
+		return nil, fmt.Errorf("renderer: linked FFI does not advertise OpenGL backend; expected the linux-gnu-<arch> preset (see native_linux.go)")
 	}
 
 	if _, err := cfg.DiscoverStyles(); err != nil {
@@ -159,17 +160,16 @@ func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 		ambientCacheBytes = int64(v) << 20
 	}
 
-	// One offscreen device serves every worker: the library creates its
-	// EGL display (surfaceless Mesa first) and gives each session its own
-	// context. Desktop GL rather than the EGL default of GLES, which was
-	// slower under llvmpipe.
-	gl := maplibre.OpenGLClientAPIGL
-	device, err := maplibre.NewOffscreenDevice(&maplibre.OffscreenDeviceOptions{ClientAPI: &gl})
+	// One GPU device serves every worker: the library opens its EGL
+	// display (surfaceless Mesa first) and gives each session its own
+	// context. Desktop GL, not the library's Vulkan or GLES defaults
+	// (gpuDeviceOptions).
+	device, err := maplibre.NewGPUDevice(gpuDeviceOptions())
 	if err != nil {
 		if store != nil {
 			store.Close()
 		}
-		return nil, fmt.Errorf("renderer: offscreen device: %w", err)
+		return nil, fmt.Errorf("renderer: GPU device: %w", err)
 	}
 
 	r := &GoPoolRenderer{
@@ -537,7 +537,7 @@ func (r *GoPoolRenderer) Close() error {
 	// Sessions keep working until they detach, so the device may go even
 	// if a worker is still tearing down.
 	if err := r.device.Release(); err != nil {
-		slog.Warn("renderer: release offscreen device", "error", err)
+		slog.Warn("renderer: release GPU device", "error", err)
 	}
 	if r.store != nil {
 		r.store.Close()
@@ -548,8 +548,8 @@ func (r *GoPoolRenderer) Close() error {
 // goStylePoolConfig captures the per-pool parameters. Pool members are
 // scale-segregated; ratio is therefore baked in at pool construction.
 type goStylePoolConfig struct {
-	store  *TileStore                      // shared tile provider; nil = native mbtiles path
-	device *maplibre.OffscreenDeviceHandle // renderer-wide; sessions attach to it
+	store  *TileStore                // shared tile provider; nil = native mbtiles path
+	device *maplibre.GPUDeviceHandle // renderer-wide; sessions attach to it
 	// ambientCacheBytes is the runtime's mbgl ambient cache budget;
 	// negative leaves mbgl's default.
 	ambientCacheBytes int64
@@ -568,7 +568,7 @@ type goStylePoolConfig struct {
 
 // goStylePool owns N worker goroutines (one per pool slot). Each worker
 // is OS-thread-pinned and holds its own RuntimeHandle + MapHandle +
-// RenderSessionHandle for its lifetime; the offscreen device is renderer-wide.
+// RenderSessionHandle for its lifetime; the GPU device is renderer-wide.
 type goStylePool struct {
 	cfg goStylePoolConfig
 
@@ -1142,13 +1142,13 @@ func (w *goWorker) init() error {
 		default:
 		}
 	}
-	sess, attached, err := w.m.AttachOffscreen(
-		maplibre.OffscreenDescriptor{LogicalSize: maplibre.LogicalSize{Width: w.curW, Height: w.curH}},
+	sess, attached, err := w.m.Attach(
+		maplibre.RenderTargetOffscreenVariant{Value: maplibre.OffscreenTarget{LogicalSize: maplibre.LogicalSize{Width: w.curW, Height: w.curH}}},
+		w.pool.cfg.device,
 		maplibre.RenderSessionAttachOptions{
 			Driver:    maplibre.RenderDriverKindCoreWorker,
 			FrameWake: maplibre.Wake{Callback: wakeCallback},
 		},
-		w.pool.cfg.device,
 	)
 	if err != nil {
 		return fmt.Errorf("renderer: attach offscreen render target: %w", err)
@@ -1240,7 +1240,7 @@ func (w *goWorker) renderOne(ctx context.Context, vp ViewportRequest, scale int)
 		// update, and the next still renders at the new extent; session
 		// operations are ordered ahead of the still's frames, so it is
 		// started here and its completion checked after the still.
-		f, err := w.sess.Resize(maplibre.LogicalSize{Width: wantW, Height: wantH})
+		f, err := w.sess.Resize(maplibre.LogicalExtent{Width: wantW, Height: wantH, ScaleFactor: float64(w.pool.cfg.ratio)})
 		if err != nil {
 			return nil, fmt.Errorf("renderer: resize: %w", err)
 		}

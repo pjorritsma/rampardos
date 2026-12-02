@@ -112,23 +112,27 @@ visible in the code.
   Blocking `Future.Await` is safe under the core-worker driver; the
   caller-graphics-thread driver self-deadlocks on it — do not
   reintroduce that driver without restoring a host service loop.
-- **One offscreen device.** `NewGoPoolRenderer` creates one
-  `OffscreenDeviceHandle` (desktop GL; the EGL default is GLES, slower
-  under llvmpipe) and every worker attaches its session to it with
-  `AttachOffscreen`. The library opens Mesa's surfaceless EGL platform
-  itself, so the image needs no `EGL_PLATFORM`. Only `Close` releases
-  it. Teardown releases session, map, runtime in that order, each
-  awaited within the settle budget; once one fails or overruns, it and
-  the rest are `Dispose`d. Tests that build a pool directly pass
-  `newTestDevice(t)`, or each session makes its own GLES device.
-- **Link model.** The release's preset Go modules link static archives,
-  but Go (1.26.11+, 1.27.4+) rejects `libmln_ffi_platform.a` for its
-  `.llvmbc` section, with no override (maplibre-native-ffi#1800). So
-  the Dockerfile downloads the
-  release's shared library (SHA-256 pinned) and every build, vet and
-  test uses the binding's `mln_pkgconfig` tag (`GOFLAGS` in the build
-  stage). An explicit `-tags` replaces `GOFLAGS`', so integration runs
-  pass `-tags renderer_integration,mln_pkgconfig` (`scripts/rtest.sh`).
+- **One GPU device.** `NewGoPoolRenderer` creates one `GPUDeviceHandle`
+  and every worker attaches its session to it with `Attach` (offscreen
+  target). `gpuDeviceOptions` (native_linux.go) names OpenGL with the
+  desktop GL client API: the library would otherwise pick Vulkan
+  whenever a Vulkan driver is installed, and GLES within OpenGL, and
+  under Mesa's software drivers both were slower (lavapipe's tail
+  worst). The library opens Mesa's surfaceless EGL platform itself, so
+  the image needs no `EGL_PLATFORM`. Only `Close` releases it. Teardown
+  releases session, map, runtime in that order, each awaited within the
+  settle budget; once one fails or overruns, it and the rest are
+  `Dispose`d. Tests that build a pool directly pass `newTestDevice(t)`,
+  or each session makes its own device with the library defaults.
+  `Resize` takes a `LogicalExtent`, whose scale factor is the pool's
+  ratio.
+- **Link model.** native_linux.go imports the release's linux-gnu preset
+  modules, which link maplibre-native-c statically (each only on its
+  own GOARCH). The binary then needs only libc, libm and libgcc_s; the
+  library dlopens `libEGL.so.1` at runtime. The binding and both
+  presets must be the same version (a mismatch panics at startup); the
+  Dockerfile's build stage asserts it. No `mln_pkgconfig` tag: that
+  links a pkg-config library instead of the preset.
 
 ## Tile provider (shared renderer resource provider)
 

@@ -11,13 +11,12 @@ import (
 	"maplibre.org/maplibre-native-ffi/bindings/go/maplibre"
 )
 
-// newTestDevice creates the offscreen device NewGoPoolRenderer would, for
+// newTestDevice creates the GPU device NewGoPoolRenderer would, for
 // tests that build a pool directly: without one each session would make
-// its own GLES device, unlike production.
-func newTestDevice(t *testing.T) *maplibre.OffscreenDeviceHandle {
+// its own device with the library defaults, unlike production.
+func newTestDevice(t *testing.T) *maplibre.GPUDeviceHandle {
 	t.Helper()
-	gl := maplibre.OpenGLClientAPIGL
-	d, err := maplibre.NewOffscreenDevice(&maplibre.OffscreenDeviceOptions{ClientAPI: &gl})
+	d, err := maplibre.NewGPUDevice(gpuDeviceOptions())
 	if err != nil {
 		t.Fatal(err)
 	}

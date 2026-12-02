@@ -327,7 +327,7 @@ func newMetricsManager() *MetricsManager {
 
 		rendererPoolWorkers: promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "rampardos_renderer_pool_workers",
-			Help: "Resident workers in each (style, scale) pool. Pools start at STYLE_POOL_MIN, grow towards STYLE_POOL_SIZE when a dispatch finds every worker busy, and retire one worker per idle interval back down to the floor. Each worker is a full mbgl map + runtime + EGL context, so this gauge tracks the renderer's memory footprint.",
+			Help: "Resident workers in each (style, scale) pool. Pools start at STYLE_POOL_MIN, grow towards STYLE_POOL_SIZE when a dispatch finds every worker busy, and retire one worker per idle interval back down to the floor. Each worker is a full mbgl map + runtime + GL context, so this gauge tracks the renderer's memory footprint.",
 		}, []string{"style", "scale"}),
 
 		rendererPoolWorkersMax: promauto.NewGaugeVec(prometheus.GaugeOpts{
@@ -342,7 +342,7 @@ func newMetricsManager() *MetricsManager {
 
 		rendererPoolShrink: promauto.NewCounterVec(prometheus.CounterOpts{
 			Name: "rampardos_renderer_pool_shrink_total",
-			Help: "Workers retired after an idle interval, each releasing an mbgl map, runtime and EGL context.",
+			Help: "Workers retired after an idle interval, each releasing an mbgl map, runtime and GL context.",
 		}, []string{"style", "scale"}),
 
 		rendererWorkerReplacements: promauto.NewCounterVec(prometheus.CounterOpts{
