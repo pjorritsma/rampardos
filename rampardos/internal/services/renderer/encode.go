@@ -66,15 +66,16 @@ func encodeRGBAImage(img *image.NRGBA, format models.ImageFormat) ([]byte, error
 	var buf bytes.Buffer
 	switch format {
 	case models.ImageFormatPNG:
-		// Respect PNG_COMPRESSION_LEVEL. Default png.Encoder uses
+		// Respect PNG_COMPRESSION_LEVEL and PNG_FILTER. Default png.Encoder uses
 		// flate level 6 — ~4-6× slower than the "fast" setting
 		// applied everywhere else via saveImage. The renderer runs
 		// this on every maplibre-native tile/viewport, so the
 		// difference compounds. BufferPool reuses the internal
 		// zlib+filter state across encodes.
-		encoder := png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: &rendererPNGBufferPool}
+		encoder := png.Encoder{CompressionLevel: png.BestSpeed, Filter: png.FilterUp, BufferPool: &rendererPNGBufferPool}
 		if services.GlobalImageSettings != nil {
 			encoder.CompressionLevel = services.GlobalImageSettings.PNGCompressionLevel
+			encoder.Filter = services.GlobalImageSettings.PNGFilter
 		}
 		if err := encoder.Encode(&buf, img); err != nil {
 			return nil, fmt.Errorf("renderer: png encode: %w", err)

@@ -17,7 +17,7 @@ import (
 	"errors"
 )
 
-var errGoBackendNotBuilt = errors.New("renderer: the in-process renderer requires a Linux build with CGO and libmaplibre-native-c.so; build in Docker (see the Dockerfile mln-ffi-build stage) or use `make build-go-renderer` on Linux")
+var errGoBackendNotBuilt = errors.New("renderer: the in-process renderer requires a Linux build with cgo (it links the maplibre-native-ffi linux-gnu preset); build the Docker image or run `make build-go-renderer` on Linux")
 
 // NewGoPoolRenderer returns an error on non-Linux builds. main.go calls it
 // unconditionally, so the signature has to exist on every platform.

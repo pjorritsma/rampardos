@@ -100,8 +100,10 @@ func NewGoPoolRenderer(cfg Config) (Renderer, error) {
 	if cfg.StylePoolSize <= 0 {
 		cfg.StylePoolSize = cfg.PoolSize
 	}
-	if cfg.StylePoolMin <= 0 || cfg.StylePoolMin > cfg.StylePoolSize {
+	if cfg.StylePoolMin <= 0 {
 		cfg.StylePoolMin = 1
+	} else if cfg.StylePoolMin > cfg.StylePoolSize {
+		cfg.StylePoolMin = cfg.StylePoolSize
 	}
 	if cfg.StylePoolIdleTTL <= 0 {
 		cfg.StylePoolIdleTTL = 10 * time.Minute
@@ -452,17 +454,22 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 
-	// Dataset activate/combine retargets the mbtiles symlink; follow it
-	// before preparing styles so the inline TileJSON matches the new
-	// dataset's zoom range and the tile cache drops stale blobs.
+	// Dataset activate/combine retargets the mbtiles symlink. Open the new
+	// file now for its TileJSON, but keep the old pools on the old handle
+	// until the swap: rendering the new data with their old TileJSON would
+	// draw it with the wrong zoom range and bounds.
 	var tileJSON map[string]any
+	var pending *pendingDataset
 	if r.store != nil {
-		if err := r.store.Reopen(); err != nil {
+		if p, err := r.store.prepare(); err != nil {
 			slog.Error("Reload: tile store reopen failed; keeping previous dataset handle", "error", err)
-		} else if tj, err := r.store.TileJSON(); err != nil {
-			slog.Error("Reload: dataset metadata unusable; keeping previous TileJSON", "error", err)
 		} else {
-			tileJSON = tj
+			pending = p
+			if p.tjErr != nil {
+				slog.Error("Reload: dataset metadata unusable; keeping previous TileJSON", "error", p.tjErr)
+			} else {
+				tileJSON = p.tileJSON
+			}
 		}
 	}
 	r.mu.Lock()
@@ -483,6 +490,11 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 			for _, p := range built {
 				p.close()
 			}
+			// The cfg already carries the new TileJSON and pools built
+			// from it may be serving, so the data must follow.
+			if pending != nil {
+				_ = r.store.commit(pending)
+			}
 			return ctx.Err()
 		}
 		styleID, ratio := parsePoolKey(key)
@@ -502,7 +514,18 @@ func (r *GoPoolRenderer) ReloadStyles(ctx context.Context) error {
 		for _, p := range built {
 			p.close()
 		}
+		if pending != nil {
+			pending.discard()
+		}
 		return fmt.Errorf("renderer: closed")
+	}
+	// Commit the dataset with the swap, under mu, so no render reaches a
+	// new pool before its data is serving. Old pools' in-flight renders
+	// see the new file only for the moment until close drains them.
+	if pending != nil {
+		if err := r.store.commit(pending); err != nil {
+			slog.Error("Reload: tile store commit failed", "error", err)
+		}
 	}
 	old := make([]*goStylePool, 0, len(built))
 	for key, pool := range built {
@@ -649,8 +672,10 @@ func newGoStylePool(cfg goStylePoolConfig) (*goStylePool, error) {
 	if cfg.renderTimeout <= 0 {
 		cfg.renderTimeout = 15 * time.Second
 	}
-	if cfg.minPoolSize <= 0 || cfg.minPoolSize > cfg.poolSize {
+	if cfg.minPoolSize <= 0 {
 		cfg.minPoolSize = 1
+	} else if cfg.minPoolSize > cfg.poolSize {
+		cfg.minPoolSize = cfg.poolSize
 	}
 	if cfg.idleTTL <= 0 {
 		cfg.idleTTL = 10 * time.Minute
@@ -1041,7 +1066,11 @@ func (w *goWorker) loop() {
 			if err == nil && services.GlobalMetrics != nil {
 				services.GlobalMetrics.RecordRendererWorkerRender(w.pool.cfg.styleID, w.pool.cfg.scaleLabel, time.Since(start).Seconds(), !w.rendered)
 			}
-			w.rendered = true
+			// Only a completed render warms the worker: a failed first
+			// render leaves the next one cold, and it must count as first.
+			if err == nil {
+				w.rendered = true
+			}
 			if err != nil && !w.poisoned && w.sessionFailed() {
 				w.poisoned = true
 			}

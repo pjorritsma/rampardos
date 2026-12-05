@@ -86,19 +86,25 @@ type tileEntry struct {
 // gzip.Reader carries the full window buffers, and cold-viewport bursts
 // decompress dozens of tiles back to back. Hits never touch gzip — the
 // LRU stores decompressed blobs — so this only serves misses.
+// maxTilePresize caps gunzipTile's up-front buffer. OpenMapTiles tiles
+// decompress to well under 1 MiB; the largest real ones are a few MiB.
+const maxTilePresize = 8 << 20
+
 var gzipReaders = sync.Pool{New: func() any { return new(gzip.Reader) }}
 
 // gunzipTile decompresses a gzip-framed tile blob using a pooled reader
-// and an exact-size output buffer taken from the gzip ISIZE trailer
-// (the uncompressed length mod 2^32 — always the true length at tile
-// sizes), so decompression is one allocation and no growth copies.
+// and an output buffer sized from the gzip ISIZE trailer (the
+// uncompressed length mod 2^32 — always the true length at tile sizes),
+// so decompression is usually one allocation and no growth copies. The
+// trailer is unchecked input, so the pre-size is capped: a corrupt blob
+// can't demand gigabytes up front, and a real tile past the cap grows.
 func gunzipTile(blob []byte) ([]byte, error) {
 	zr := gzipReaders.Get().(*gzip.Reader)
 	defer gzipReaders.Put(zr)
 	if err := zr.Reset(bytes.NewReader(blob)); err != nil {
 		return nil, err
 	}
-	size := binary.LittleEndian.Uint32(blob[len(blob)-4:])
+	size := min(binary.LittleEndian.Uint32(blob[len(blob)-4:]), maxTilePresize)
 	out := make([]byte, 0, size)
 	buf := bytes.NewBuffer(out)
 	if _, err := io.Copy(buf, zr); err != nil {
@@ -146,24 +152,50 @@ func (s *TileStore) open() (*sql.DB, *sql.Stmt, error) {
 	return db, stmt, nil
 }
 
-// Reopen swaps to the current dataset file (the mbtiles path is a
-// symlink the admin pipeline retargets) and drops the tile cache. The
-// new file is opened before the old one is closed, so a failure leaves
-// the store serving the previous dataset.
-func (s *TileStore) Reopen() error {
+// pendingDataset is the current dataset file, opened but not yet
+// serving: ReloadStyles reads its TileJSON and builds the new pools while
+// the old pools keep rendering from the previous handle, then commits it
+// at the swap. An old pool rendering the new file with its old TileJSON
+// (zoom range, bounds) would draw blank or wrong areas.
+type pendingDataset struct {
+	db       *sql.DB
+	stmt     *sql.Stmt
+	tileJSON map[string]any
+	tjErr    error // metadata unusable; the data still follows the file
+}
+
+func (p *pendingDataset) discard() {
+	_ = p.stmt.Close()
+	_ = p.db.Close()
+}
+
+// prepare opens the current dataset file (the mbtiles path is a symlink
+// the admin pipeline retargets) alongside the serving one.
+func (s *TileStore) prepare() (*pendingDataset, error) {
 	db, stmt, err := s.open()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	p := &pendingDataset{db: db, stmt: stmt}
+	if meta, err := readMetadata(db); err != nil {
+		p.tjErr = err
+	} else {
+		p.tileJSON, p.tjErr = tileJSONFrom(meta)
+	}
+	return p, nil
+}
+
+// commit makes a prepared dataset the serving one and drops the tile
+// cache. It takes ownership of p, closing it if the store is closed.
+func (s *TileStore) commit(p *pendingDataset) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		_ = stmt.Close()
-		_ = db.Close()
+		p.discard()
 		return fmt.Errorf("renderer: tile store is closed")
 	}
 	oldDB, oldStmt := s.db, s.stmt
-	s.db, s.stmt = db, stmt
+	s.db, s.stmt = p.db, p.stmt
 	s.cmu.Lock()
 	s.gen++
 	s.lru.Init()
@@ -180,6 +212,17 @@ func (s *TileStore) Reopen() error {
 	}
 	s.reportCacheSize()
 	return nil
+}
+
+// Reopen swaps to the current dataset file at once and drops the tile
+// cache. The new file is opened before the old one is closed, so a
+// failure leaves the store serving the previous dataset.
+func (s *TileStore) Reopen() error {
+	p, err := s.prepare()
+	if err != nil {
+		return err
+	}
+	return s.commit(p)
 }
 
 func (s *TileStore) Close() {
@@ -203,7 +246,11 @@ func (s *TileStore) Metadata() (map[string]string, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("renderer: tile store is closed")
 	}
-	rows, err := s.db.Query("SELECT name, value FROM metadata")
+	return readMetadata(s.db)
+}
+
+func readMetadata(db *sql.DB) (map[string]string, error) {
+	rows, err := db.Query("SELECT name, value FROM metadata")
 	if err != nil {
 		return nil, fmt.Errorf("renderer: read mbtiles metadata: %w", err)
 	}
@@ -229,6 +276,10 @@ func (s *TileStore) TileJSON() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return tileJSONFrom(meta)
+}
+
+func tileJSONFrom(meta map[string]string) (map[string]any, error) {
 	tj := map[string]any{
 		"type":  "vector",
 		"tiles": []any{tileURLPrefix + "{z}/{x}/{y}.pbf"},
@@ -376,10 +427,13 @@ func parseTileURL(u string) (z, x, y uint32, ok bool) {
 		}
 		vals[i] = uint32(v)
 	}
-	if vals[0] > 30 {
+	// tileKey packs x and y into 29 bits each, so z ≤ 29; x and y
+	// outside the zoom's grid would wrap the TMS row or collide keys.
+	z, x, y = vals[0], vals[1], vals[2]
+	if z > 29 || x >= 1<<z || y >= 1<<z {
 		return 0, 0, 0, false
 	}
-	return vals[0], vals[1], vals[2], true
+	return z, x, y, true
 }
 
 // provider is the binding resource provider shared by every worker

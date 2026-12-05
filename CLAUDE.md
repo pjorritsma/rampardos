@@ -161,9 +161,12 @@ visible in the code.
   assumes HTTP already undid Content-Encoding) and must flip XYZ→TMS
   rows for the mbtiles query. maxzoom in the inline TileJSON is what
   makes overzoom work.
-- Dataset activate/combine retargets the mbtiles symlink; ReloadStyles
-  reopens the store, drops the tile LRU, and rebuilds the inline
-  TileJSON before re-preparing styles.
+- Dataset activate/combine retargets the mbtiles symlink. ReloadStyles
+  opens the new file alongside the old (`prepare`), takes the inline
+  TileJSON from it to re-prepare styles and build the new pools, and
+  commits it (drops the tile LRU) under `mu` with the pool swap. Until
+  then old pools read the old file: the new data under their old
+  TileJSON drew wrong zoom ranges and bounds.
 
 ## Cache intent: nocache, TTL, owned
 

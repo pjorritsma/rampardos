@@ -15,8 +15,8 @@
 # Other settings in README.md pass through from the environment as-is.
 #
 # The renderer is in-process and Linux-only; build the binary against the
-# maplibre-native-ffi release first:
-#   make fetch-ffi && make build-go-renderer
+# maplibre-native-ffi release's Go modules first:
+#   make build-go-renderer
 #
 set -euo pipefail
 
@@ -64,7 +64,7 @@ done
 
 # Check prerequisites
 if [ ! -f "$BINARY" ]; then
-    echo "Binary not found at $BINARY — run 'make fetch-ffi && make build-go-renderer' first."
+    echo "Binary not found at $BINARY — run 'make build-go-renderer' first."
     exit 1
 fi
 

@@ -3,8 +3,10 @@ package renderer
 import (
 	"bytes"
 	"database/sql"
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/klauspost/compress/gzip"
@@ -249,6 +251,13 @@ func TestParseTileURL(t *testing.T) {
 		{tileURLPrefix + "14/8190.pbf", 0, 0, 0, false},
 		{tileURLPrefix + "a/b/c.pbf", 0, 0, 0, false},
 		{tileURLPrefix + "99/0/0.pbf", 0, 0, 0, false},
+		// tileKey packs x and y in 29 bits: z 30 would collide keys.
+		{tileURLPrefix + "29/536870911/0.pbf", 29, 536870911, 0, true},
+		{tileURLPrefix + "30/0/0.pbf", 0, 0, 0, false},
+		// x or y outside the zoom's grid would wrap the TMS row.
+		{tileURLPrefix + "2/4/0.pbf", 0, 0, 0, false},
+		{tileURLPrefix + "2/0/4.pbf", 0, 0, 0, false},
+		{tileURLPrefix + "0/1/0.pbf", 0, 0, 0, false},
 		{"https://tiles.example/14/8190/5447.pbf", 0, 0, 0, false},
 	}
 	for _, c := range cases {
@@ -274,5 +283,75 @@ func TestTileStoreReopenAfterCloseStaysClosed(t *testing.T) {
 	}
 	if s.db != nil || s.stmt != nil {
 		t.Fatal("Reopen after Close installed new handles")
+	}
+}
+
+// The gzip ISIZE trailer is the blob's last four bytes, unchecked. A
+// corrupt one must not size a multi-gigabyte buffer up front.
+func TestGunzipTileCapsForgedSize(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	want := []byte("tile-body")
+	if _, err := zw.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := gunzipTile(buf.Bytes())
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("gunzipTile = %q, %v; want %q", got, err, want)
+	}
+
+	blob := bytes.Clone(buf.Bytes())
+	binary.LittleEndian.PutUint32(blob[len(blob)-4:], 0xFFFFFFFF)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := gunzipTile(blob); err == nil {
+		t.Fatal("gunzipTile accepted a blob whose size trailer is wrong")
+	}
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 2*maxTilePresize {
+		t.Fatalf("gunzipTile allocated %d bytes for a forged trailer, want at most about %d", grew, maxTilePresize)
+	}
+}
+
+// A reload opens the new dataset while old pools keep rendering: until
+// commit, reads come from the old file; prepare's TileJSON is the new
+// file's.
+func TestTileStorePrepareServesOldUntilCommit(t *testing.T) {
+	pathA, oldBody := buildTestMbtiles(t)
+	pathB, newBody := buildTestMbtilesWith(t, []byte("the-new-dataset-tile"))
+	link := filepath.Join(t.TempDir(), "Combined.mbtiles")
+	if err := os.Symlink(pathA, link); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newTileStore(link, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pathB, link); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := s.prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.tjErr != nil || p.tileJSON == nil {
+		t.Fatalf("prepare TileJSON = %v, %v", p.tileJSON, p.tjErr)
+	}
+	if got, _, err := s.Get(2, 1, 1); err != nil || !bytes.Equal(got, oldBody) {
+		t.Fatalf("Get before commit = %q, %v; want the old dataset's %q", got, err, oldBody)
+	}
+	if err := s.commit(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := s.Get(2, 1, 1); err != nil || !bytes.Equal(got, newBody) {
+		t.Fatalf("Get after commit = %q, %v; want the new dataset's %q", got, err, newBody)
 	}
 }

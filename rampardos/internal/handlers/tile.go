@@ -160,6 +160,9 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 	var sfSource string
 	var sfStart time.Time
 	_, err, _ := h.sfg.Do(path, func() (any, error) {
+		// The generation is shared: the leader's disconnect must not
+		// fail it for followers still waiting.
+		ctx := context.WithoutCancel(ctx)
 		// Double-check cache inside singleflight (another request may
 		// have populated it between our outer check and acquiring the
 		// singleflight slot).
