@@ -258,6 +258,9 @@ func TestParseTileURL(t *testing.T) {
 		{tileURLPrefix + "5/0/32.pbf", 0, 0, 0, false},
 		{tileURLPrefix + "30/0/0.pbf", 0, 0, 0, false},
 		{tileURLPrefix + "5/31/31.pbf", 5, 31, 31, true},
+		{tileURLPrefix + "29/536870911/0.pbf", 29, 536870911, 0, true},
+		{tileURLPrefix + "2/4/0.pbf", 0, 0, 0, false},
+		{tileURLPrefix + "2/0/4.pbf", 0, 0, 0, false},
 		{"https://tiles.example/14/8190/5447.pbf", 0, 0, 0, false},
 	}
 	for _, c := range cases {

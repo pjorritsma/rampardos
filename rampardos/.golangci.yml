@@ -1,7 +1,7 @@
 version: "2"
 
 # Lint must run on Linux with CGO enabled, or it reports nonsense: the
-# renderer is Linux-only (gopool_linux.go, egl_linux.go), so on macOS the
+# renderer is Linux-only (gopool_linux.go, native_linux.go), so on macOS the
 # helpers those files use look unused and the renderer itself is never
 # analysed at all. `make lint` and the CI test stage both satisfy this.
 

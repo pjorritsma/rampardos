@@ -66,7 +66,7 @@ func encodeRGBAImage(img *image.NRGBA, format models.ImageFormat) ([]byte, error
 	var buf bytes.Buffer
 	switch format {
 	case models.ImageFormatPNG:
-		// Respect PNG_COMPRESSION_LEVEL. Default png.Encoder uses
+		// Respect PNG_COMPRESSION_LEVEL and PNG_FILTER. Default png.Encoder uses
 		// flate level 6 — ~4-6× slower than the "fast" setting
 		// applied everywhere else via saveImage. The renderer runs
 		// this on every maplibre-native tile/viewport, so the

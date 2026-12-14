@@ -114,7 +114,11 @@ visible in the code.
     new event, and must keep its name. Each still re-requests glyph
     ranges that failed earlier (FFI 0.202611), so a glyph failure no
     longer retires the worker, and glyphs that appear later render
-    (`TestGlyphFailureRecoversWithoutRetirement`). Failures are counted
+    (`TestGlyphFailureRecoversWithoutRetirement`). Since 0.202612 a
+    still that draws none of the missing glyphs races the retried
+    request and may complete, where 0.202611 always failed it; either
+    way a failure is named
+    (`TestFailedGlyphsStayNamedOnLaterStills`). Failures are counted
     and warned once per resource per pool.
   `RenderFrameFinished` events do not exist in static mode (mbgl gates
   them to Continuous) — don't build logic on them. A session `Resize`
@@ -137,24 +141,29 @@ visible in the code.
   Blocking `Future.Await` is safe under the core-worker driver; the
   caller-graphics-thread driver self-deadlocks on it — do not
   reintroduce that driver without restoring a host service loop.
-- **One offscreen device.** `NewGoPoolRenderer` creates one
-  `OffscreenDeviceHandle` (desktop GL; the EGL default is GLES, slower
-  under llvmpipe) and every worker attaches its session to it with
-  `AttachOffscreen`. The library opens Mesa's surfaceless EGL platform
-  itself, so the image needs no `EGL_PLATFORM`. Only `Close` releases
-  it, and only after in-flight builds (`builds`) finish: a cold build or
-  a reload's rebuild attaches workers before its pool is in `r.pools`. Teardown releases session, map, runtime in that order, each
-  awaited within the settle budget; once one fails or overruns, it and
-  the rest are `Dispose`d. Tests that build a pool directly pass
-  `newTestDevice(t)`, or each session makes its own GLES device.
-- **Link model.** The release's preset Go modules link static archives,
-  but Go (1.26.11+, 1.27.4+) rejects `libmln_ffi_platform.a` for its
-  `.llvmbc` section, with no override (maplibre-native-ffi#1800). So
-  the Dockerfile downloads the
-  release's shared library (SHA-256 pinned) and every build, vet and
-  test uses the binding's `mln_pkgconfig` tag (`GOFLAGS` in the build
-  stage). An explicit `-tags` replaces `GOFLAGS`', so integration runs
-  pass `-tags renderer_integration,mln_pkgconfig` (`scripts/rtest.sh`).
+- **One GPU device.** `NewGoPoolRenderer` creates one `GPUDeviceHandle`
+  and every worker attaches its session to it with `Attach` (offscreen
+  target). `gpuDeviceOptions` (native_linux.go) names OpenGL with the
+  desktop GL client API: the library would otherwise pick Vulkan
+  whenever a Vulkan driver is installed, and GLES within OpenGL, and
+  under Mesa's software drivers both were slower (lavapipe's tail
+  worst). The library opens Mesa's surfaceless EGL platform itself, so
+  the image needs no `EGL_PLATFORM`. Only `Close` releases it, and only
+  after in-flight builds (`builds`) finish: a cold build or a reload's
+  rebuild attaches workers before its pool is in `r.pools`. Teardown
+  releases session, map, runtime in that order, each awaited within the
+  settle budget; once one fails or overruns, it and the rest are
+  `Dispose`d. Tests that build a pool directly pass `newTestDevice(t)`,
+  or each session makes its own device with the library defaults.
+  `Resize` takes a `LogicalExtent`, whose scale factor is the pool's
+  ratio.
+- **Link model.** native_linux.go imports the release's linux-gnu preset
+  modules, which link maplibre-native-c statically (each only on its
+  own GOARCH). The binary then needs only libc, libm and libgcc_s; the
+  library dlopens `libEGL.so.1` at runtime. The binding and both
+  presets must be the same version (a mismatch panics at startup); the
+  Dockerfile's build stage asserts it. No `mln_pkgconfig` tag: that
+  links a pkg-config library instead of the preset.
 
 ## Tile provider (shared renderer resource provider)
 

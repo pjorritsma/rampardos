@@ -1,6 +1,6 @@
 .PHONY: build run test test-integration test-coverage clean tidy fmt lint \
        docker-build docker-push docker-compose-up docker-compose-down \
-       docker-compose-logs setup-dirs help fetch-ffi build-go-renderer clean-ffi
+       docker-compose-logs setup-dirs help build-go-renderer
 
 # Binary name
 BINARY_NAME=rampardos
@@ -28,20 +28,15 @@ DOCKER_PLATFORMS=linux/amd64
 
 # In-process Go renderer — see plan in
 # docs/superpowers/plans/2026-05-01-in-process-go-renderer.md.
-# MLN_FFI_VERSION is the upstream release the native library comes from.
-# It MUST stay in sync with the ARG in the Dockerfile and with the binding
-# version in rampardos/go.mod — the Docker build asserts the go.mod side,
-# so a drift fails the build rather than linking a library the binding was
-# not built against. It defaults to the binding version in go.mod, so the
-# library fetch-ffi downloads always matches the binding that links it.
-MLN_FFI_VERSION ?= $(shell sed -n 's/.*maplibre-native-ffi v//p' $(GO_DIR)/go.mod)
-MLN_FFI_DIR_HOST ?= $(HOME)/dev/maplibre-native-ffi
+# The renderer links maplibre-native-c statically from the release's
+# preset Go module (rampardos/internal/services/renderer/native_linux.go),
+# so a Linux build with cgo needs nothing downloaded beforehand.
 
 # Default target
 all: build
 
-## build: Build the binary. On Linux this is build-go-renderer (run fetch-ffi
-##        first); elsewhere it builds without the renderer, which is Linux-only.
+## build: Build the binary. On Linux this is build-go-renderer; elsewhere it
+##        builds without the renderer, which is Linux-only.
 ifeq ($(shell uname -s),Linux)
 build: build-go-renderer
 else
@@ -52,15 +47,19 @@ build:
 	@echo "Binary: $(BUILD_DIR)/$(BINARY_NAME)"
 endif
 
-## build-fast: Same as build
-build-fast: build
+## build-fast: Build Go binary only (no cgo; the renderer needs build-go-renderer)
+build-fast:
+	@mkdir -p $(BUILD_DIR)
+	cd $(GO_DIR) && $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME) ./cmd/server
 
-## build-linux, build-all: Not supported. A cross-compile cannot link the
-##        renderer, which needs CGO and the target's libmaplibre-native-c.so.
-build-linux build-all:
-	@echo "$@: the renderer needs CGO and libmaplibre-native-c.so for the target." >&2
-	@echo "Use 'make docker-build', or 'make fetch-ffi build-go-renderer' on Linux." >&2
-	@exit 1
+## build-linux: Build for Linux with the renderer (needs a Linux host of the target arch: cgo, no cross-compile; or use the Dockerfile)
+build-linux: build-go-renderer
+
+## build-all: Cross-compile macOS binaries (no renderer; Linux binaries come from build-linux or the Docker image)
+build-all:
+	@mkdir -p $(BUILD_DIR)
+	cd $(GO_DIR) && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 ./cmd/server
+	cd $(GO_DIR) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GOBUILD) -trimpath $(LDFLAGS) -o ../$(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 ./cmd/server
 
 ## run: Build and run locally with sensible defaults
 run: build
@@ -68,16 +67,16 @@ run: build
 
 ## test: Run Go tests (no Node/maplibre required)
 test:
-	cd $(GO_DIR) && $(GOTEST) -tags mln_pkgconfig ./...
+	cd $(GO_DIR) && $(GOTEST) ./...
 
-## test-integration: Run integration tests (needs the FFI and Mesa; see fetch-ffi, or scripts/rtest.sh for Docker)
+## test-integration: Run integration tests (Linux with Mesa EGL; scripts/rtest.sh runs them in Docker)
 test-integration:
-	cd $(GO_DIR) && PKG_CONFIG_PATH=$(MLN_FFI_DIR_HOST)/install/share/pkgconfig CGO_ENABLED=1 \
-	  $(GOTEST) -tags renderer_integration,mln_pkgconfig ./internal/services/renderer/ -v -timeout 60s
+	cd $(GO_DIR) && CGO_ENABLED=1 \
+	  $(GOTEST) -tags renderer_integration ./internal/services/renderer/ -v -timeout 60s
 
 ## test-coverage: Run tests with coverage report
 test-coverage:
-	cd $(GO_DIR) && $(GOTEST) -tags mln_pkgconfig -coverprofile=coverage.out ./...
+	cd $(GO_DIR) && $(GOTEST) -coverprofile=coverage.out ./...
 	cd $(GO_DIR) && $(GOCMD) tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report: $(GO_DIR)/coverage.html"
 
@@ -87,23 +86,11 @@ clean:
 	rm -rf $(BUILD_DIR)
 	rm -f $(GO_DIR)/coverage.out $(GO_DIR)/coverage.html
 
-## fetch-ffi: Download upstream's published libmaplibre-native-c.so (Linux only)
-fetch-ffi:
-	MLN_FFI_VERSION=$(MLN_FFI_VERSION) MLN_FFI_DIR_HOST=$(MLN_FFI_DIR_HOST) ./scripts/fetch-mln-ffi.sh
-
-## build-go-renderer: Build rampardos against the fetched FFI (Linux only). Run fetch-ffi first.
+## build-go-renderer: Build rampardos with the renderer (Linux with cgo)
 build-go-renderer:
-	@test -f $(MLN_FFI_DIR_HOST)/install/lib/libmaplibre-native-c.so || \
-	  (echo "FFI not present. Run 'make fetch-ffi' first." >&2 && exit 1)
 	@mkdir -p $(BUILD_DIR)
-	cd $(GO_DIR) && \
-	  PKG_CONFIG_PATH=$(MLN_FFI_DIR_HOST)/install/share/pkgconfig \
-	  CGO_ENABLED=1 \
-	  $(GOBUILD) -trimpath $(LDFLAGS) -tags nodynamic,mln_pkgconfig -o ../$(BUILD_DIR)/$(BINARY_NAME) ./cmd/server
-
-## clean-ffi: Remove the host FFI build directory ($MLN_FFI_DIR_HOST)
-clean-ffi:
-	rm -rf $(MLN_FFI_DIR_HOST)
+	cd $(GO_DIR) && CGO_ENABLED=1 \
+	  $(GOBUILD) -trimpath $(LDFLAGS) -tags nodynamic -o ../$(BUILD_DIR)/$(BINARY_NAME) ./cmd/server
 
 ## tidy: Tidy and verify Go dependencies
 tidy:

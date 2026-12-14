@@ -1,10 +1,5 @@
 # syntax=docker/dockerfile:1
 
-# maplibre-native-ffi release the native library is fetched from. The Go
-# binding pinned in go.mod must be the same release, and the
-# rampardos-build stage asserts that.
-ARG MLN_FFI_VERSION=0.202611.0
-
 # ================================
 # Get Git commit SHA
 # ================================
@@ -84,64 +79,18 @@ RUN rm -rf \
 RUN cp /usr/bin/node /node-stripped && strip /node-stripped
 
 # ================================
-# maplibre-native-ffi — the C ABI shared library the in-process Go
-# renderer links against.
-#
-# Upstream's versioned release archive for the target arch, checked
-# against the SHA-256 pinned here (from the release's SHA256SUMS). The
-# archive is already an install tree (lib/, include/, share/pkgconfig
-# with a ${pcfiledir}-relative .pc), so it extracts straight into the
-# /ffi/install path every downstream stage consumes. Releases are
-# immutable, unlike the rolling unstable-native-snapshot.
-#
-# To bump: set MLN_FFI_VERSION, copy the two linux-gnu-*-egl sums from
-# the release's SHA256SUMS, and `go get` the matching binding tag (the
-# rampardos-build stage asserts it).
-#
-# The release also publishes the library as static archives in preset Go
-# modules, but Go rejects them: libmln_ffi_platform.a carries LLVM bitcode
-# (.llvmbc), and since 1.26.11/1.27.4 cmd/go refuses any cgo linker input
-# with an LTO section, with no override (maplibre-native-ffi#1800; move
-# to the presets once it is fixed). The binding's mln_pkgconfig tag
-# links the release's library through pkg-config instead, which Go does
-# not inspect. Every go build, vet and test of the renderer needs the tag:
-# GOFLAGS below carries it, and a command that passes its own -tags
-# replaces GOFLAGS', so it must list mln_pkgconfig too.
-# ================================
-FROM alpine:3.20 AS mln-ffi-build
-ARG MLN_FFI_VERSION
-ARG MLN_FFI_SHA256_AMD64=6de4757fc6b2af8ba1d03e7696831708c8128745bd4cf12aba9981412dfda032
-ARG MLN_FFI_SHA256_ARM64=32267eceaf5d781ded53057f5825855cc2fbf06ace231486852df38a91913d04
-ARG TARGETARCH
-RUN apk add --no-cache curl
-RUN set -eu; \
-    case "$TARGETARCH" in \
-        arm64) MLN_ARCH=arm64; SUM="$MLN_FFI_SHA256_ARM64";; \
-        amd64) MLN_ARCH=x64;   SUM="$MLN_FFI_SHA256_AMD64";; \
-        *) echo "unsupported TARGETARCH=$TARGETARCH" >&2; exit 1;; \
-    esac; \
-    ASSET="maplibre-native-c-linux-gnu-${MLN_ARCH}-egl.tar.gz"; \
-    curl -fsSL "https://github.com/maplibre/maplibre-native-ffi/releases/download/v${MLN_FFI_VERSION}/${ASSET}" -o "/tmp/${ASSET}"; \
-    echo "${SUM}  /tmp/${ASSET}" | sha256sum -c -; \
-    mkdir -p /ffi/install; \
-    tar -xzf "/tmp/${ASSET}" --strip-components=1 -C /ffi/install; \
-    rm "/tmp/${ASSET}"; \
-    test -f /ffi/install/lib/libmaplibre-native-c.so; \
-    test -f /ffi/install/share/pkgconfig/maplibre-native-c.pc; \
-    grep -q "\"version\": \"${MLN_FFI_VERSION}\"" /ffi/install/share/maplibre-native-c/artifact.json
-
-# ================================
 # Build Go binary
 #
 # The renderer is Linux-only by file suffix (gopool_linux.go), so a Linux
 # build always includes it — there is no build tag to forget. The binding
-# comes from the module proxy like any other dependency; only the native
-# library and its headers come from the mln-ffi-build stage.
+# and the native library both come from the module proxy: the release's
+# preset module (maplibre.org/maplibre-native-ffi/go-native/linux-gnu-*,
+# imported in native_linux.go) carries maplibre-native-c as a static
+# archive, so the binary links it in and there is no shared library to
+# fetch, pin or ship.
 #
-# Switched from golang:1.26-alpine (musl, CGO_ENABLED=0) to glibc-based
-# golang:1.26 because the linux-gnu libmaplibre-native-c.so links
-# against glibc. CGO must use a compatible runtime ABI; alpine's musl
-# would not.
+# glibc-based golang:1.26, not alpine: the linux-gnu preset is built
+# against glibc, and cgo must link against a compatible libc.
 #
 # No explicit --platform: buildx defaults to TARGETPLATFORM, which is
 # what we want. CGO cross-compilation needs a per-arch toolchain we
@@ -150,88 +99,67 @@ RUN set -eu; \
 # ================================
 FROM golang:1.26 AS rampardos-build
 ENV DEBIAN_FRONTEND=noninteractive
-ENV GOFLAGS=-tags=mln_pkgconfig
-# pkg-config finds the FFI's installed .pc for the binding's
-# `#cgo pkg-config: maplibre-native-c` (mln_pkgconfig tag). A cgo pkg-config directive runs
-# even when CGO_LDFLAGS is set, so the .pc has to be findable;
-# CGO_LDFLAGS only adds the runtime rpath on top.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends pkg-config \
- && rm -rf /var/lib/apt/lists/*
-COPY --from=mln-ffi-build /ffi/install/ /ffi/install/
 WORKDIR /src
 COPY --from=git-info /git-commit.txt /git-commit.txt
 COPY rampardos/go.mod rampardos/go.sum ./
-# The Go binding and the C ABI it calls must come from the same release.
-# Compare go.mod's binding version against the version the installed
-# library's artifact.json records, rather than trusting the two to be
-# bumped together.
+# The binding and the preset that links the C library must come from the
+# same release, or the program panics at startup naming both versions.
+# Fail the build instead.
 RUN set -eu; \
-    want="v$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' /ffi/install/share/maplibre-native-c/artifact.json)"; \
-    got="$(go list -m -f '{{.Version}}' maplibre.org/maplibre-native-ffi)"; \
-    if [ "$want" != "$got" ]; then \
-      echo "binding/ABI mismatch: go.mod has $got, native library is $want" >&2; \
-      echo "run: cd rampardos && go get maplibre.org/maplibre-native-ffi@$want" >&2; \
-      exit 1; \
-    fi; \
-    echo "binding matches native library at $got"
+    want="$(go list -m -f '{{.Version}}' maplibre.org/maplibre-native-ffi)"; \
+    for p in linux-gnu-x64 linux-gnu-arm64; do \
+      got="$(go list -m -f '{{.Version}}' maplibre.org/maplibre-native-ffi/go-native/$p)"; \
+      if [ "$want" != "$got" ]; then \
+        echo "binding is $want but preset $p is $got" >&2; \
+        echo "run: cd rampardos && go get maplibre.org/maplibre-native-ffi/go-native/$p@$want" >&2; \
+        exit 1; \
+      fi; \
+    done; \
+    echo "binding and presets at $want"
 RUN go mod download
 COPY rampardos/ ./
 RUN GIT_COMMIT=$(cat /git-commit.txt) && \
-    PKG_CONFIG_PATH=/ffi/install/share/pkgconfig \
-    CGO_LDFLAGS="-Wl,-rpath,/opt/rampardos/lib" \
     CGO_ENABLED=1 \
-    go build -trimpath -tags nodynamic,mln_pkgconfig \
+    go build -trimpath -tags nodynamic \
     -ldflags="-s -w -X github.com/lenisko/rampardos/internal/version.gitCommitFromLdflags=${GIT_COMMIT}" \
     -o /out/rampardos ./cmd/server
 
 # ================================
-# Test stage — vet + unit tests with the native library present.
+# Test stage — vet + unit tests with the native library linked.
 #
 # Built as its own target so CI can run it without producing an image, and
-# based on rampardos-build so it inherits the source, the module cache and
-# the FFI, making it a cheap layer on top of a cache hit rather than a
-# second FFI build.
+# based on rampardos-build so it inherits the source and the module cache,
+# making it a cheap layer on top of a cache hit.
 #
-# This is the only place the renderer tests can run: they need
-# libmaplibre-native-c.so at link time, and the renderer is Linux-only, so
-# `go test ./...` on a developer Mac silently skips the whole package.
+# This is the only place the renderer tests can run: the renderer is
+# Linux-only, so `go test ./...` on a developer Mac silently skips the
+# whole package.
 # ================================
 FROM rampardos-build AS rampardos-test
-# The test binaries link the .so but nothing has set an rpath for them, so
-# point the loader at the install tree.
-ENV LD_LIBRARY_PATH=/ffi/install/lib
-RUN PKG_CONFIG_PATH=/ffi/install/share/pkgconfig CGO_ENABLED=1 \
-    go vet ./...
-RUN PKG_CONFIG_PATH=/ffi/install/share/pkgconfig CGO_ENABLED=1 \
-    go test -count=1 -race ./...
+RUN CGO_ENABLED=1 go vet ./...
+RUN CGO_ENABLED=1 go test -count=1 -race ./...
 
 # ================================
 # Final runtime image
 # ================================
 # The runtime glibc must cover the symbol versions the Go binary picks up
-# from rampardos-build (golang:1.26, Debian trixie, glibc 2.41); today it
-# references nothing newer than GLIBC_2.34. libmaplibre-native-c.so is
-# built with `zig cc` against glibc 2.17. Ubuntu 24.04 ships glibc 2.39.
+# from rampardos-build (golang:1.26, Debian trixie, glibc 2.41); with the
+# static maplibre-native-c linked in it references nothing newer than
+# GLIBC_2.35. Ubuntu 24.04 ships glibc 2.39.
 FROM --platform=$TARGETPLATFORM ubuntu:24.04 AS runtime
 WORKDIR /app
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     ca-certificates \
-    # maplibre-native (Go binding via FFI) runtime deps — Mesa EGL with
-    # the llvmpipe software DRI driver for fully headless render.
-    # libgles2 provides libGLESv2.so.2: upstream's EGL build links it
-    # directly (DT_NEEDED on libmaplibre-native-c.so), where the previous
-    # fork build did not — without it the binary fails at load with
-    # "libGLESv2.so.2: cannot open shared object file".
-    # libmaplibre-native-c.so itself links only EGL/GLES/libc because
-    # upstream vendors ICU and static-links libuv and zlib, and
-    # build-glyphs needs only libc/libstdc++, so no image or network
-    # libraries are installed for either.
-    libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 \
-    # SQLite — mbgl's mbtiles file source reads the dataset directly
-    libsqlite3-0 \
+    # The binary links only libc, libm and libgcc_s; maplibre-native-c
+    # is statically linked and dlopens libEGL.so.1 at runtime. Mesa's EGL
+    # with the llvmpipe software DRI driver renders fully headless. GL
+    # entry points come through EGL, so no libGLESv2/libGL is needed.
+    # SQLite is compiled into both the Go driver and the C library, and
+    # build-glyphs needs only libc/libstdc++, so no image, network or
+    # database libraries are installed.
+    libegl1 libegl-mesa0 libgl1-mesa-dri \
  && rm -rf /var/lib/apt/lists/*
 
 # Tippecanoe binaries (tile-join for mbtiles operations)
@@ -247,23 +175,6 @@ RUN if [ -x /app/fontnik/bin/build-glyphs ]; then \
       ln -s /app/fontnik/node_modules/.bin/build-glyphs /usr/local/bin/build-glyphs; \
     fi
 
-# maplibre-native-ffi shared library. Reached only via the chain
-#     rampardos (DT_RPATH=/opt/rampardos/lib)
-#       → libmaplibre-native-c.so (RUNPATH=$ORIGIN, as published)
-# so any process that doesn't load libmaplibre-native-c.so resolves its
-# deps from /usr/lib/<triple>/ as Ubuntu intended. Earlier revisions
-# registered /opt/rampardos/lib with ldconfig globally, which shadowed
-# Ubuntu's libpng for everything else in the image — fontnik's node addon
-# aborted on a version mismatch.
-#
-# The published artifact carries RUNPATH=$ORIGIN already and needs only
-# libc, libm, libpthread and libdl — EGL is resolved through upstream's
-# dlopen dispatch — so there is nothing to bundle and no patchelf pass.
-COPY --from=mln-ffi-build /ffi/install/lib /tmp/ffi-lib
-RUN mkdir -p /opt/rampardos/lib \
- && cp -L /tmp/ffi-lib/*.so* /opt/rampardos/lib/ \
- && rm -rf /tmp/ffi-lib
-
 # Go binary
 COPY --from=rampardos-build /out/rampardos /app/rampardos
 
@@ -274,7 +185,7 @@ RUN mkdir -p Cache/Tile Cache/Static Cache/StaticMulti Cache/Marker Cache/Regene
 # Software rasterisation via Mesa llvmpipe — there is no GPU on the host.
 ENV LIBGL_ALWAYS_SOFTWARE=1
 ENV MESA_GL_VERSION_OVERRIDE=3.3
-# No display server: the library's offscreen device opens Mesa's
+# No display server: the library's GPU device opens Mesa's
 # surfaceless EGL platform itself, so neither Xvfb, DISPLAY nor
 # EGL_PLATFORM is needed.
 # Every renderer thread (mbgl's, llvmpipe's, ~100 in all) allocates

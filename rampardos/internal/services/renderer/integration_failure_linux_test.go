@@ -357,12 +357,14 @@ func TestGlyphFailureRecoversWithoutRetirement(t *testing.T) {
 	}
 }
 
-// TestFailedGlyphsFailLaterStillsOnTheSameMap pins why a recorded glyph
-// failure is kept until a still completes rather than dropped at the next
-// render: each still on the map re-requests the failed range, even with
-// the label out of view, so while the glyphs stay missing every later
-// still fails on them and the recorded name is the right one.
-func TestFailedGlyphsFailLaterStillsOnTheSameMap(t *testing.T) {
+// TestFailedGlyphsStayNamedOnLaterStills pins what a missing glyph range
+// does to later stills on the same map. Each still re-requests the failed
+// range. One that draws the label always fails on it. One with the label
+// out of view failed too under FFI 0.202611; since 0.202612 it races the
+// retried request and may complete first. Whichever way that goes, a
+// still that fails on the range must name it: a completed still clears
+// the record, so the next failure is named by its own event.
+func TestFailedGlyphsStayNamedOnLaterStills(t *testing.T) {
 	dir := t.TempDir()
 	style := filepath.Join(dir, "style.json")
 	body := `{"version":8,"glyphs":"file://` + dir + `/fonts/{fontstack}/{range}.pbf",
@@ -401,11 +403,15 @@ func TestFailedGlyphsFailLaterStillsOnTheSameMap(t *testing.T) {
 	if err := render(london); err == nil || !strings.Contains(err.Error(), "glyphs Gone Sans") {
 		t.Fatalf("label render: err=%v, want a failure naming glyphs Gone Sans", err)
 	}
-	// Far from the label: the still fails on the retried range itself,
-	// and its own native error says so.
+	// Far from the label the still needs no glyphs: it completes, or the
+	// retried range fails it first. A failure must still be named.
 	elsewhere := ViewportRequest{StyleID: "gone-glyphs", Latitude: 55.9, Longitude: -3.2, Zoom: 12, Width: 128, Height: 128, Scale: 1}
-	err = render(elsewhere)
-	if err == nil || !strings.Contains(err.Error(), "glyphs Gone Sans") || !strings.Contains(err.Error(), "Gone Sans/0-255.pbf") {
-		t.Fatalf("render away from the label: err=%v, want the retried glyph range to fail it", err)
+	if err := render(elsewhere); err != nil && !strings.Contains(err.Error(), "glyphs Gone Sans") {
+		t.Fatalf("render away from the label: err=%v, want it to complete or to name glyphs Gone Sans", err)
+	}
+	// Back on the label it fails again, named whether or not the still
+	// in between completed and cleared the record.
+	if err := render(london); err == nil || !strings.Contains(err.Error(), "glyphs Gone Sans") {
+		t.Fatalf("second label render: err=%v, want a failure naming glyphs Gone Sans", err)
 	}
 }
