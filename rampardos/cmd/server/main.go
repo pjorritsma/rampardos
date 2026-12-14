@@ -256,17 +256,45 @@ func main() {
 		r.Get("/tile/{file}", tileJSONHandler.Get) // {style}.json
 	})
 
-	r.Get("/staticmap", staticMapHandler.Get)
-	r.Post("/staticmap", staticMapHandler.Post)
-	r.Get("/staticmap/{template}", staticMapHandler.GetTemplate)
-	r.Post("/staticmap/{template}", staticMapHandler.PostTemplate)
-	r.Get("/staticmap/pregenerated/{id}", staticMapHandler.GetPregenerated)
+	// The render routes are public and unauthenticated. The renderer's
+	// global semaphore already caps concurrent renders, so an overload
+	// queues rather than crashes — but it does not decide whose work
+	// fills that queue, and a caller sweeping parameters misses every
+	// cache and can hold it alone. The limiter charges per client IP,
+	// and only for renders that actually ran (see ChargeRender), so
+	// 304s and shared viewports stay free.
+	renderLimiter := custommw.NewRenderLimiter(custommw.RenderLimitConfig{
+		PerMinute: cfg.RenderRatePerMinute,
+		Burst:     cfg.RenderRateBurst,
+	})
+	if renderLimiter == nil {
+		slog.Warn("Render rate limiting disabled", "var", "RENDER_RATE_PER_MINUTE")
+	} else {
+		slog.Info("Render rate limiting enabled",
+			"perMinute", cfg.RenderRatePerMinute, "burst", cfg.RenderRateBurst)
+	}
+	renderLimited := custommw.RenderLimit(renderLimiter, func(ip string) {
+		slog.Warn("Render rate limit exceeded", "ip", ip)
+		if services.GlobalMetrics != nil {
+			services.GlobalMetrics.RecordHTTPError("render_rate_limit", http.StatusTooManyRequests)
+		}
+	})
 
-	r.Get("/multistaticmap", multiStaticMapHandler.Get)
-	r.Post("/multistaticmap", multiStaticMapHandler.Post)
-	r.Get("/multistaticmap/{template}", multiStaticMapHandler.GetTemplate)
-	r.Post("/multistaticmap/{template}", multiStaticMapHandler.PostTemplate)
-	r.Get("/multistaticmap/pregenerated/{id}", multiStaticMapHandler.GetPregenerated)
+	r.Group(func(r chi.Router) {
+		r.Use(renderLimited)
+
+		r.Get("/staticmap", staticMapHandler.Get)
+		r.Post("/staticmap", staticMapHandler.Post)
+		r.Get("/staticmap/{template}", staticMapHandler.GetTemplate)
+		r.Post("/staticmap/{template}", staticMapHandler.PostTemplate)
+		r.Get("/staticmap/pregenerated/{id}", staticMapHandler.GetPregenerated)
+
+		r.Get("/multistaticmap", multiStaticMapHandler.Get)
+		r.Post("/multistaticmap", multiStaticMapHandler.Post)
+		r.Get("/multistaticmap/{template}", multiStaticMapHandler.GetTemplate)
+		r.Post("/multistaticmap/{template}", multiStaticMapHandler.PostTemplate)
+		r.Get("/multistaticmap/pregenerated/{id}", multiStaticMapHandler.GetPregenerated)
+	})
 
 	// Metrics endpoint
 	r.Handle("/metrics", promhttp.Handler())

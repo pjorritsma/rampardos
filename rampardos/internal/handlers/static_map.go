@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	custommw "github.com/lenisko/rampardos/internal/middleware"
 	"github.com/lenisko/rampardos/internal/models"
 	"github.com/lenisko/rampardos/internal/services"
 	"github.com/lenisko/rampardos/internal/services/renderer"
@@ -291,6 +292,13 @@ func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request,
 	}
 
 	img, cached, genErr := h.GenerateStaticMap(r.Context(), staticMap, nocache)
+	// Charge the render limiter only for work that actually ran. A
+	// composite-cache hit (and the 304 above, which returned already)
+	// cost nothing, so a shared viewport stays free however many
+	// clients ask for it.
+	if !cached {
+		custommw.ChargeRender(r)
+	}
 	if genErr != nil {
 		slog.Error("Failed to generate static map", "error", genErr)
 		services.GlobalMetrics.RecordError("staticmap", "generation_failed")

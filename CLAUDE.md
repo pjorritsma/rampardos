@@ -382,6 +382,31 @@ visible in the code.
   pre-existing dataset counts as active (the selection isn't recorded):
   over-counting only clips less.
 
+## Render rate limit
+
+- `/staticmap` and `/multistaticmap` are public and unauthenticated, so
+  a per-IP token bucket (`RenderLimiter`, `RENDER_RATE_PER_MINUTE` /
+  `RENDER_RATE_BURST`, 0 disables) caps how much render work one client
+  may cause. It is **not** there to keep the server up: the renderer's
+  global semaphore already bounds concurrent renders, and an overload
+  queues and then 504s at `REQUEST_TIMEOUT`. What the semaphore does
+  not decide is *whose* work fills that queue.
+- It charges **after** the handler, and only when the render really ran
+  (`custommw.ChargeRender`, keyed off the `cached` flag the generate
+  path already returns). A 304, a composite-cache hit and a rejected
+  parameter are free. That is the whole point: poracle's burst is many
+  requests sharing a viewport, which the caches absorb, while a caller
+  sweeping parameters misses every cache and pays per request. Charging
+  up front made those two indistinguishable.
+- `Allow` only reads the bucket; `Charge` may take it negative, so work
+  already spent is never forgiven, it only delays the next request.
+- Tracked IPs are capped (`maxTrackedRenderIPs`) because RealIP trusts
+  X-Forwarded-For. The cap is counted separately from the login
+  limiter's: a flood of forged addresses on these public routes must
+  not evict the entries holding back a password-guessing run. When the
+  map is full of live entries a fresh address is served from a scratch
+  bucket rather than evicting a tracked one.
+
 ## Public API: TileJSON and CORS
 
 - TileJSON is `/tile/{file}` with a `.json` suffix check, not

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	custommw "github.com/lenisko/rampardos/internal/middleware"
 	"github.com/lenisko/rampardos/internal/models"
 	"github.com/lenisko/rampardos/internal/services"
 	"github.com/lenisko/rampardos/internal/utils"
@@ -279,6 +280,10 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 	res := v.(sfgResult)
 	composed := res.img
 	cached := res.cached
+	// Same contract as the staticmap path: only real work is charged.
+	if !cached {
+		custommw.ChargeRender(r)
+	}
 	encoded, err := utils.EncodeImage(composed, filepath.Ext(path))
 	if err != nil {
 		slog.Error("Failed to encode multi-static map", "error", err)

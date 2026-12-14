@@ -58,6 +58,12 @@ type Config struct {
 	// Experimental features
 	ExperimentalGSat bool // Enable Google Satellite external style
 
+	// Render rate limit. Caps how much render work one client IP may
+	// cause on /staticmap and /multistaticmap, which are public and
+	// unauthenticated. 0 disables it.
+	RenderRatePerMinute float64
+	RenderRateBurst     float64
+
 	// Public API
 	CORSAllowedOrigins string // "*", comma-separated origins, or "off" (default: *): CORS on /tile, TileJSON and /styles
 	PublicURL          string // Base URL TileJSON puts in tile URLs, e.g. https://maps.example.com (default: derived from the request)
@@ -133,6 +139,9 @@ func Load() *Config {
 		CompositeImageCacheSize: getEnvInt("COMPOSITE_IMAGE_CACHE_SIZE", 1000),
 
 		ExperimentalGSat: getEnvBool("EXPERIMENTAL_G_SAT", true),
+
+		RenderRatePerMinute: getEnvFloat("RENDER_RATE_PER_MINUTE", 60),
+		RenderRateBurst:     getEnvFloat("RENDER_RATE_BURST", 20),
 
 		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "*"),
 		PublicURL:          strings.TrimSuffix(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),

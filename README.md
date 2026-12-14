@@ -146,6 +146,8 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `RENDERER_TILE_CACHE_MB` | RAM budget for decompressed vector tiles shared by all renderer workers | `64` |
 | `RENDERER_AMBIENT_CACHE_MB` | Per-worker maplibre resource cache. Leave unset unless a local style pulls remote (non-mbtiles) sources | `0` while the tile store is active |
 | `EXPERIMENTAL_G_SAT` | Register a built-in Google Satellite external style | `true` |
+| `RENDER_RATE_PER_MINUTE` | Render work one client IP may cause per minute on `/staticmap` and `/multistaticmap`; `0` disables the limit. Only renders that actually ran are charged — 304s and cache hits are free | `60` |
+| `RENDER_RATE_BURST` | How much of that budget one IP may spend at once | `20` |
 | `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
 | `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
 | `PPROF_ENABLED` | Mount `/debug/pprof` for live profiling | `false` |
