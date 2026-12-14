@@ -297,7 +297,17 @@ func main() {
 	})
 
 	// Metrics endpoint
-	r.Handle("/metrics", promhttp.Handler())
+	// The metrics label styles, dataset names and upstream hosts, and
+	// this server's only port is the public one, so the endpoint takes
+	// a bearer token. Without METRICS_TOKEN it answers 404: closed, and
+	// indistinguishable from an endpoint that was never mounted.
+	if cfg.MetricsToken == "" {
+		slog.Warn("/metrics is closed: set METRICS_TOKEN to let a scraper read it",
+			"var", "METRICS_TOKEN")
+	} else {
+		slog.Info("/metrics requires a bearer token", "var", "METRICS_TOKEN")
+	}
+	r.Handle("/metrics", custommw.MetricsAuth(cfg.MetricsToken, promhttp.Handler()))
 
 	// pprof endpoints for live profiling, gated by PPROF_ENABLED because
 	// these expose internal state and pprof.Profile ties up a goroutine

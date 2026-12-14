@@ -80,6 +80,11 @@ type Config struct {
 	AdminPassword   string
 	AdminSessionTTL time.Duration
 
+	// MetricsToken guards /metrics. Empty closes the endpoint: the
+	// metrics name styles, dataset names and upstream hosts, which a
+	// public scrape should not hand out.
+	MetricsToken string
+
 	// Diagnostics
 	PprofEnabled bool // Mount net/http/pprof under /debug/pprof. Off by default — endpoints expose profiling data and pprof.Profile holds a goroutine for 30s per call.
 
@@ -152,6 +157,8 @@ func Load() *Config {
 		AdminUsername:   strings.TrimSpace(os.Getenv("ADMIN_USERNAME")),
 		AdminPassword:   strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
 		AdminSessionTTL: getEnvDuration("ADMIN_SESSION_TTL", 12*time.Hour),
+
+		MetricsToken: strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
 
 		PprofEnabled: getEnvBool("PPROF_ENABLED", false),
 

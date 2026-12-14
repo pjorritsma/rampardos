@@ -350,6 +350,14 @@ visible in the code.
   never sends `WWW-Authenticate`: the browser would then show its own
   dialog and cache those credentials, which is what made the old
   dashboard CSRF-able and impossible to log out of.
+- `/metrics` takes a bearer token (`METRICS_TOKEN`), because the
+  metrics' labels carry style IDs, dataset names and the upstream hosts
+  this server fetches from, and this server's only port is the public
+  one. **Empty closes it rather than opening it** — the deliberate
+  break: an install that upgrades without setting the var loses its
+  scraping until it does. A refusal is a 404, not a 401, so a guarded
+  endpoint and one that was never mounted look the same; and like the
+  admin login it never sends `WWW-Authenticate`.
 - Sessions are in memory (`sessionStore`), so logout really revokes and
   a restart signs everyone out. Form and Basic logins share one
   per-IP failure limit, keyed on RealIP's address.

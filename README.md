@@ -150,6 +150,7 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `RENDER_RATE_BURST` | How much of that budget one IP may spend at once | `20` |
 | `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
 | `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
+| `METRICS_TOKEN` | Bearer token a scraper must send to read `/metrics`. **Unset closes the endpoint** (404), so an existing install must set this to keep Prometheus scraping | — |
 | `PPROF_ENABLED` | Mount `/debug/pprof` for live profiling | `false` |
 
 The image also sets `MALLOC_ARENA_MAX=64` and `GOMEMLIMIT=1GiB`. Fewer
@@ -222,7 +223,7 @@ Runtime dependencies (bundled inside the docker image):
 | GET / POST | `/multistaticmap` | Generate a multi-static map |
 | GET / POST | `/multistaticmap/{template}` | Render a multi-static-map from a template |
 | GET | `/multistaticmap/pregenerated/{id}` | Serve a pregenerated multi-static map |
-| GET | `/metrics` | Prometheus metrics |
+| GET | `/metrics` | Prometheus metrics (requires `METRICS_TOKEN` as a bearer token; 404 without it) |
 
 Tiles are 512×512 logical pixels by default (`{scale}` multiplies
 that). Clients that expect 256-px tiles — Leaflet, OpenLayers, etc. —
