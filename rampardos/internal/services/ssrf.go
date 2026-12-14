@@ -1,0 +1,157 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+	"syscall"
+)
+
+// blockedIP reports whether addr is an address this server must not be
+// talked into connecting to on a requester's behalf.
+//
+// Loopback and private ranges reach services that are reachable only
+// because this process sits inside the network; link-local covers the
+// cloud metadata endpoints (169.254.169.254 and fd00:ec2::254), which
+// hand out credentials to anything that asks. Unspecified (0.0.0.0)
+// and multicast are refused because they do not name a host this
+// server has any business fetching from.
+func blockedIP(addr net.IP) bool {
+	if addr == nil {
+		return true
+	}
+	// An IPv4-mapped IPv6 address (::ffff:127.0.0.1) must be judged as
+	// the IPv4 address it carries, or every check below misses it.
+	if v4 := addr.To4(); v4 != nil {
+		addr = v4
+	}
+	switch {
+	case addr.IsLoopback(),
+		addr.IsPrivate(),
+		addr.IsLinkLocalUnicast(),
+		addr.IsLinkLocalMulticast(),
+		addr.IsInterfaceLocalMulticast(),
+		addr.IsMulticast(),
+		addr.IsUnspecified():
+		return true
+	}
+	// Not covered by the helpers above: IPv6 unique-local (fc00::/7),
+	// the NAT64 well-known prefix, and 100.64/10 carrier-grade NAT.
+	if len(addr) == net.IPv6len {
+		if addr[0]&0xfe == 0xfc {
+			return true
+		}
+		// 64:ff9b::/96 maps IPv4 into IPv6; judge the embedded address.
+		if addr[0] == 0x00 && addr[1] == 0x64 && addr[2] == 0xff && addr[3] == 0x9b {
+			return blockedIP(net.IP(addr[12:16]))
+		}
+	}
+	if v4 := addr.To4(); v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64 {
+		return true
+	}
+	return false
+}
+
+// AssetHostPolicy decides which hosts an asset fetch may reach.
+//
+// The staticmap endpoints are public and the requester supplies marker
+// URLs, so without this the server fetches whatever it is told to —
+// including addresses only it can reach. The check runs per connection
+// rather than on the URL, because the HTTP client follows redirects: a
+// URL on a public host can still land on 169.254.169.254, and a name
+// checked up front can resolve differently when it is dialled (DNS
+// rebinding). Dialling is the only point where the address is final.
+type AssetHostPolicy struct {
+	// allowed holds lowercase hostnames exempt from the IP check, for
+	// an operator who serves markers from inside their own network.
+	allowed map[string]bool
+}
+
+// NewAssetHostPolicy builds a policy. allowHosts is a comma-separated
+// list of hostnames (no scheme, no port) that may resolve to otherwise
+// blocked addresses.
+func NewAssetHostPolicy(allowHosts string) *AssetHostPolicy {
+	p := &AssetHostPolicy{allowed: map[string]bool{}}
+	for _, h := range strings.Split(allowHosts, ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			p.allowed[h] = true
+		}
+	}
+	return p
+}
+
+// AllowedHosts lists the exempt hosts, for logging at startup.
+func (p *AssetHostPolicy) AllowedHosts() []string {
+	if p == nil {
+		return nil
+	}
+	out := make([]string, 0, len(p.allowed))
+	for h := range p.allowed {
+		out = append(out, h)
+	}
+	return out
+}
+
+// ErrBlockedAddress is returned when a fetch is refused. It deliberately
+// does not name the address: the caller supplied the URL, and telling
+// them which addresses answer turns this endpoint into a port scanner.
+var ErrBlockedAddress = fmt.Errorf("refusing to fetch from a non-public address")
+
+// CheckURL rejects a URL this server will not fetch at all, before any
+// connection is made. It is a cheap first pass; the address check at
+// dial time is what actually holds, since redirects and DNS can both
+// move the target afterwards.
+func (p *AssetHostPolicy) CheckURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	// Only http(s). file://, gopher:// and friends are not fetches a
+	// requester gets to ask this server to perform.
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("invalid URL: no host")
+	}
+	return nil
+}
+
+// controlConn is the net.Dialer Control hook: it runs after the address
+// is resolved and before the connection is made, for every address the
+// dialer tries, redirects included.
+func (p *AssetHostPolicy) controlConn(_ string, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return ErrBlockedAddress
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || blockedIP(ip) {
+		return ErrBlockedAddress
+	}
+	return nil
+}
+
+// DialContext returns a dial function that refuses blocked addresses,
+// for an http.Transport. Hosts on the allowlist bypass the check.
+func (p *AssetHostPolicy) DialContext(base *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	guarded := *base
+	guarded.Control = p.controlConn
+
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, ErrBlockedAddress
+		}
+		// Only an allowlisted *name* is exempt, never a bare IP. An
+		// address literal names no host, so exempting it would let
+		// every host that resolves to that address through — including
+		// a redirect target that merely shares it.
+		if p != nil && net.ParseIP(host) == nil && p.allowed[strings.ToLower(host)] {
+			return base.DialContext(ctx, network, addr)
+		}
+		return guarded.DialContext(ctx, network, addr)
+	}
+}

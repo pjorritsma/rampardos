@@ -2,8 +2,10 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,13 +19,27 @@ import (
 type HTTPService struct {
 	generalClient  *http.Client
 	downloadClient *http.Client // For large file downloads (no overall timeout)
+	// assetPolicy decides which addresses an asset fetch may reach. It
+	// is kept here so DownloadFile can reject a URL before dialling and
+	// report it as the caller's error, while the transport's dialer
+	// enforces it again per connection (redirects, DNS rebinding).
+	assetPolicy *AssetHostPolicy
 }
 
 var globalHTTPService *HTTPService
 
-// InitHTTPService initializes the global HTTP service with config
+// InitHTTPService initializes the global HTTP service with config.
+//
+// The download client's dialer refuses non-public addresses: marker
+// URLs come straight from a public, unauthenticated request, so
+// without it a caller could make this server fetch whatever only it
+// can reach. See AssetHostPolicy.
 func InitHTTPService(cfg *config.Config) {
+	policy := NewAssetHostPolicy(cfg.AssetAllowedHosts)
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+
 	globalHTTPService = &HTTPService{
+		assetPolicy: policy,
 		generalClient: &http.Client{
 			Timeout: cfg.HTTPTimeout, // 0 = unlimited
 			Transport: &http.Transport{
@@ -36,6 +52,7 @@ func InitHTTPService(cfg *config.Config) {
 		downloadClient: &http.Client{
 			Timeout: 0, // No overall timeout for large files (100GB+)
 			Transport: &http.Transport{
+				DialContext:           policy.DialContext(dialer),
 				ResponseHeaderTimeout: 30 * time.Second,
 				MaxIdleConns:          cfg.HTTPMaxConns,
 				MaxIdleConnsPerHost:   cfg.HTTPMaxConns,
@@ -72,6 +89,15 @@ func DownloadFile(ctx context.Context, fromURL, toPath, expectedType string, tim
 		defer cancel()
 	}
 
+	// Cheap first pass: scheme and host. The dialer re-checks every
+	// address this actually connects to, which is what holds against
+	// redirects and DNS rebinding.
+	if globalHTTPService.assetPolicy != nil {
+		if err := globalHTTPService.assetPolicy.CheckURL(fromURL); err != nil {
+			return err
+		}
+	}
+
 	parsedURL, err := url.Parse(fromURL)
 	if err != nil {
 		return fmt.Errorf("invalid URL: %w", err)
@@ -91,6 +117,12 @@ func DownloadFile(ctx context.Context, fromURL, toPath, expectedType string, tim
 	resp, err := globalHTTPService.downloadClient.Do(req)
 	if err != nil {
 		GlobalMetrics.RecordHTTPClientError(host)
+		// A refused address is the caller's doing, not a transport
+		// failure: report it as itself, without naming the address.
+		if errors.Is(err, ErrBlockedAddress) {
+			GlobalMetrics.RecordError("http_client", "blocked_address")
+			return ErrBlockedAddress
+		}
 		return fmt.Errorf("failed to download file: %w", err)
 	}
 	defer resp.Body.Close()

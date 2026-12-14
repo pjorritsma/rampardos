@@ -81,8 +81,14 @@ func main() {
 	// Initialize metrics
 	services.InitMetrics()
 
-	// Initialize HTTP service
+	// Initialize HTTP service. Its asset fetches (markers, external
+	// tiles) refuse non-public addresses: marker URLs arrive on a
+	// public, unauthenticated endpoint.
 	services.InitHTTPService(cfg)
+	if hosts := services.NewAssetHostPolicy(cfg.AssetAllowedHosts).AllowedHosts(); len(hosts) > 0 {
+		slog.Warn("Asset fetches may reach non-public addresses for these hosts",
+			"hosts", hosts, "var", "ASSET_ALLOWED_HOSTS")
+	}
 
 	// Initialize services
 	fileToucher := services.NewFileToucher()

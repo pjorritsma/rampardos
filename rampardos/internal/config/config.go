@@ -80,6 +80,12 @@ type Config struct {
 	AdminPassword   string
 	AdminSessionTTL time.Duration
 
+	// AssetAllowedHosts is a comma-separated list of hostnames that may
+	// resolve to otherwise-blocked (private, loopback, link-local)
+	// addresses when fetching markers and external tiles. Empty means
+	// no exemptions: only public addresses are fetched.
+	AssetAllowedHosts string
+
 	// MetricsToken guards /metrics. Empty closes the endpoint: the
 	// metrics name styles, dataset names and upstream hosts, which a
 	// public scrape should not hand out.
@@ -157,6 +163,8 @@ func Load() *Config {
 		AdminUsername:   strings.TrimSpace(os.Getenv("ADMIN_USERNAME")),
 		AdminPassword:   strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
 		AdminSessionTTL: getEnvDuration("ADMIN_SESSION_TTL", 12*time.Hour),
+
+		AssetAllowedHosts: strings.TrimSpace(os.Getenv("ASSET_ALLOWED_HOSTS")),
 
 		MetricsToken: strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
 
