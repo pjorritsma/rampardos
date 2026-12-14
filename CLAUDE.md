@@ -56,6 +56,16 @@ visible in the code.
   `maxMultiComponents` maps and `maxMultiPixels` rendered pixels
   together (one maximal staticmap), since eight maximal components
   asked for ~8 GiB.
+- **The image format is validated** (`FormatError`, next to
+  `SizeError`) on staticmap, on the multistaticmap composite and on
+  each of its components, as `/tile` has always validated it. It is
+  not only an encoder choice: `Path()` and `BasePath()` interpolate it
+  into a filesystem path, which `handlePregenerateResponseBytes` hands
+  to `AtomicWriteFile` (MkdirAll + create + rename) for
+  `?pregenerate=true` — on public, unauthenticated routes. Nothing
+  downstream refuses a bad one first: `EncodeImage` falls back to PNG
+  for an extension it doesn't know. An absent format still means the
+  server default, not a rejection.
 - `/tile` refuses z outside 0..22 and x/y outside 0..2^z-1: each
   out-of-pyramid request rendered and cached a junk file the tile cache
   page can't attribute to a style. The tile store's `parseTileURL`
