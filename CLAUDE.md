@@ -424,6 +424,31 @@ visible in the code.
   map is full of live entries a fresh address is served from a scratch
   bucket rather than evicting a tracked one.
 
+## Asset fetches (markers, external tiles)
+
+- Marker URLs arrive on `/staticmap`, which is public and
+  unauthenticated, so the requester picks what this server connects to.
+  `AssetHostPolicy` refuses private, loopback, link-local (cloud
+  metadata), CGNAT, unique-local and unspecified addresses, and any
+  scheme but http(s).
+- The check runs in the dialer's `Control` hook, **not** on the URL.
+  The client follows redirects, so a public-looking URL can still land
+  on 169.254.169.254, and a name resolved up front can resolve
+  differently when it is dialled (DNS rebinding). Dial time is the only
+  point where the address is final — `CheckURL` is just a cheap first
+  pass for scheme and host.
+- `ASSET_ALLOWED_HOSTS` exempts named hosts, for an operator serving
+  markers from inside their network. The exemption is **by name only**:
+  an IP literal is never exempt, because exempting an address frees
+  every host that resolves to it — including a redirect target that
+  merely shares it. A test covers that bypass; it caught a real one.
+- `ErrBlockedAddress` never names the address. The caller chose the
+  URL, so a distinguishable error would make this endpoint a port
+  scanner.
+- The dataset download manager has its own client and is admin-only, so
+  it is deliberately not behind this policy: an operator may well pull
+  an mbtiles from a host inside their network.
+
 ## Public API: TileJSON and CORS
 
 - TileJSON is `/tile/{file}` with a `.json` suffix check, not

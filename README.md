@@ -150,6 +150,7 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `RENDER_RATE_BURST` | How much of that budget one IP may spend at once | `20` |
 | `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
 | `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
+| `ASSET_ALLOWED_HOSTS` | Comma-separated hostnames whose marker/tile fetches may reach private, loopback or link-local addresses. Empty (the default) fetches only public addresses | — |
 | `METRICS_TOKEN` | Bearer token a scraper must send to read `/metrics`. **Unset closes the endpoint** (404), so an existing install must set this to keep Prometheus scraping | — |
 | `PPROF_ENABLED` | Mount `/debug/pprof` for live profiling | `false` |
 
