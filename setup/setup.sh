@@ -10,22 +10,22 @@
 # in place.
 #
 # Usage (recommended):
-#   curl -fsSL https://raw.githubusercontent.com/lenisko/rampardos/master/setup/setup.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/pjorritsma/rampardos/develop/setup/setup.sh | bash
 #
 # Or download first, inspect, then run:
-#   curl -fsSL https://raw.githubusercontent.com/lenisko/rampardos/master/setup/setup.sh -o setup.sh
+#   curl -fsSL https://raw.githubusercontent.com/pjorritsma/rampardos/develop/setup/setup.sh -o setup.sh
 #   bash setup.sh
 #
 # Overrides (environment variables):
 #   TARGET_DIR        Where to create TileServer/ (default: $PWD)
-#   RAMPARDOS_REPO    GitHub repo path for raw downloads (default: lenisko/rampardos)
-#   RAMPARDOS_REF     Branch or tag for raw downloads (default: master)
+#   RAMPARDOS_REPO    GitHub repo path for raw downloads (default: pjorritsma/rampardos)
+#   RAMPARDOS_REF     Branch, tag or commit for raw downloads (default: develop)
 #
 set -euo pipefail
 
 TARGET_DIR="${TARGET_DIR:-$PWD}"
-RAMPARDOS_REPO="${RAMPARDOS_REPO:-lenisko/rampardos}"
-RAMPARDOS_REF="${RAMPARDOS_REF:-master}"
+RAMPARDOS_REPO="${RAMPARDOS_REPO:-pjorritsma/rampardos}"
+RAMPARDOS_REF="${RAMPARDOS_REF:-develop}"
 
 STYLES_DIR="$TARGET_DIR/TileServer/Styles"
 FONTS_DIR="$TARGET_DIR/TileServer/Fonts"
