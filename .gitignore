@@ -14,3 +14,7 @@ bin/
 .env
 rampardos/rampardos.exe
 rampardos/server
+
+# Claude Code: local settings and worktrees stay per machine.
+.claude/settings.local.json
+.claude/worktrees/
