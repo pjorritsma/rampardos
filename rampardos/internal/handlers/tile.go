@@ -212,7 +212,11 @@ func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y in
 			tileURL = strings.ReplaceAll(tileURL, "{format}", string(format))
 
 			sfSource = services.TileSourceExternal
-			return nil, services.DownloadFile(genCtx, tileURL, path, "image", services.AssetDownloadTimeout)
+			// Configured, not Download: the URL is the external
+			// style's, which an admin registered, and only the tile
+			// numbers in it come from the request. Its host may be an
+			// internal tile server.
+			return nil, services.DownloadConfiguredFile(genCtx, tileURL, path, "image", services.AssetDownloadTimeout)
 		}
 
 		sfSource = services.TileSourceLocal
