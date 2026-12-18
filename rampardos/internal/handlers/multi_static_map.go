@@ -191,6 +191,14 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 				http.Error(w, msg, http.StatusBadRequest)
 				return
 			}
+			// A component's markers are read from Markers/ like a
+			// staticmap's, so a name leaving that folder is refused here
+			// as well.
+			if msg := m.Map.MarkerError(); msg != "" {
+				services.GlobalMetrics.RecordValidationError("multistaticmap", "marker")
+				http.Error(w, msg, http.StatusBadRequest)
+				return
+			}
 			if msg := m.Map.SizeError(); msg != "" {
 				services.GlobalMetrics.RecordError("multistaticmap", sizeErrorLabel(m.Map))
 				http.Error(w, msg, http.StatusBadRequest)

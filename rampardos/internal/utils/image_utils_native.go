@@ -317,6 +317,13 @@ func drawMarkerNRGBA(canvas *image.NRGBA, staticMap models.StaticMap, marker mod
 		return
 	}
 
+	// The handlers refuse such a marker; this is the backstop for any
+	// caller that skips them, as multistaticmap components once did.
+	if msg := marker.PathError(); msg != "" {
+		services.WarnMarkerFailure(marker.URL, errors.New(msg))
+		return
+	}
+
 	markerPath := getMarkerPath(marker)
 	if marker.FallbackURL != "" {
 		if _, err := os.Stat(markerPath); os.IsNotExist(err) {

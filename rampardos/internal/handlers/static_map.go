@@ -260,6 +260,11 @@ func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request,
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
+	if msg := staticMap.MarkerError(); msg != "" {
+		services.GlobalMetrics.RecordValidationError("staticmap", "marker")
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
 	if msg := staticMap.SizeError(); msg != "" {
 		services.GlobalMetrics.RecordError("staticmap", sizeErrorLabel(staticMap))
 		http.Error(w, msg, http.StatusBadRequest)

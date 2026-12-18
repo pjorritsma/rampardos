@@ -46,7 +46,7 @@ func getRealOffset(at, center models.Coordinate, zoom float64, scale uint8, extr
 // isRemoteMarker reports whether marker is fetched from a URL rather
 // than read from Markers/.
 func isRemoteMarker(marker models.Marker) bool {
-	return strings.HasPrefix(marker.URL, "http://") || strings.HasPrefix(marker.URL, "https://")
+	return models.IsRemoteMarkerURL(marker.URL)
 }
 
 func getMarkerPath(marker models.Marker) string {

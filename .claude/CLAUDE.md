@@ -602,6 +602,13 @@ visible in the code.
   the header claims — 33 bytes announcing 60000×60000 asked for
   ~13 GiB. The timeout alone bounded neither. Tiles share the byte
   bound and not the pixel one: their URLs are the admin's.
+- **A local marker name stays inside `Markers/`** (`Marker.PathError`,
+  checked as `MarkerError` by the staticmap handler and per
+  multistaticmap component, and again when drawing). A name that is not
+  an http(s) URL is read as `Markers/<name>`; with `../` it drew any
+  image the server could read (cached maps, tiles, sprites) onto a
+  public map. The check is lexical (`filepath.IsLocal`), so subfolders
+  and an operator's own symlinks inside `Markers/` keep working.
 - A marker that fails (download, fallback, decode, missing local file)
   is left off and the map is still served. `WarnMarkerFailure` logs
   it, throttled per marker (`markerWarnInterval`): Poracle repeats the
