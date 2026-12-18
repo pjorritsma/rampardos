@@ -71,6 +71,17 @@ visible in the code.
   page can't attribute to a style. The tile store's `parseTileURL`
   range-checks the same way, which also keeps `tileKey` (29-bit x/y)
   collision-free.
+- **A style ID is one path element** (`models.ValidStyleID`). It is
+  joined into paths as written: a local style's folder, and
+  `Cache/Tile/<id>-…` for every style. Local IDs are held to
+  `[A-Za-z0-9_-]` by `PrepareStyle`, and `/tile` and `/staticmap`
+  check what they are given. Two ways around that were open. An
+  external style could be added with any ID, so its tiles were written
+  wherever the ID pointed; it is now refused when added and skipped
+  when loaded. And multistaticmap components skip the staticmap
+  handler's validation: `basic/.` passed the stat for `style.json`
+  and failed only in `PrepareStyle`, as a render that ran (a 500,
+  charged). The multi handler checks each component.
 - Regression hotspot. `77e68a8` reverted a scale>1 viewport bypass;
   `3f345cd` added per-scale pools. Exercise scale=1 **and** scale=2
   whenever you touch viewport/tile math.
@@ -387,6 +398,17 @@ visible in the code.
   (`maxGlobalLoginFailures` per window) bounds that, at the cost that
   a flood blocks password logins for everyone until the window ends
   (sessions keep working).
+- The session cookie's `Secure` flag (`isHTTPS`) follows
+  `X-Forwarded-Proto` or the `Origin` of the login POST. The Origin is
+  there because a proxy sends the first only when configured to, and
+  it can be believed for this: `CrossOriginProtection` passes only a
+  same-origin POST, and the flag goes on the requester's own cookie.
+  No HSTS is sent: this server does not terminate TLS, and the header
+  covers every port of the host, including a plain-HTTP one the
+  operator may still use directly.
+- `/admin/metrics` serves the Prometheus handler behind the login:
+  the dashboard's link to `/metrics` could never work, a browser
+  cannot send the bearer token.
 - **pprof is an admin route** (`mountPprof`, `/admin/debug/pprof`,
   only with `PPROF_ENABLED`). At `/debug/pprof` it answered anyone,
   and `?seconds=` held a profile open with the request deadline

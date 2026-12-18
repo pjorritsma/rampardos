@@ -376,6 +376,10 @@ func main() {
 		RenderLogin: views.LoginRenderer(templateRenderer),
 	})
 	views.SetAdminUsername(cfg.AdminUsername)
+	if why := weakAdminPassword(cfg.AdminUsername, cfg.AdminPassword); why != "" {
+		slog.Warn("ADMIN_PASSWORD is weak: "+why+". The login limit slows guessing, it does not stop it: use a long random value, e.g. `openssl rand -base64 18`",
+			"var", "ADMIN_PASSWORD", "recommended", minAdminPasswordLen)
+	}
 	crossOrigin := http.NewCrossOriginProtection()
 	if cfg.PprofEnabled {
 		slog.Warn("pprof endpoints enabled, behind the admin login", "path", pprofPath)
@@ -419,6 +423,12 @@ func main() {
 
 			r.Get("/map", mapView.Render)
 			r.Get("/tiles", mapView.RenderTileCache)
+
+			// The metrics for a browser: /metrics wants a bearer token,
+			// which a browser cannot send, so the dashboard's link to it
+			// always answered 404. Here the login is the credential,
+			// whether or not METRICS_TOKEN is set.
+			r.Method(http.MethodGet, "/metrics", promhttp.Handler())
 
 			if cfg.PprofEnabled {
 				mountPprof(r)
@@ -593,6 +603,26 @@ func main() {
 		}
 	}
 	slog.Info("Server stopped")
+}
+
+// minAdminPasswordLen is the ADMIN_PASSWORD length below which startup
+// warns. The login limiter allows five guesses per client and a hundred
+// from all clients together per quarter of an hour: some ten thousand a
+// day, which a short or common password does not outlast for long.
+const minAdminPasswordLen = 12
+
+// weakAdminPassword says why the admin password is easy to guess, or
+// returns "" when it is not, or when the dashboard is off.
+func weakAdminPassword(username, password string) string {
+	switch {
+	case username == "" || password == "":
+		return ""
+	case strings.EqualFold(password, username):
+		return "it is the same as the username"
+	case len(password) < minAdminPasswordLen:
+		return fmt.Sprintf("it has %d characters", len(password))
+	}
+	return ""
 }
 
 // minMetricsTokenLen is the METRICS_TOKEN length below which startup

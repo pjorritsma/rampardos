@@ -299,8 +299,33 @@ func recordAuthError(status int) {
 	}
 }
 
+// isHTTPS reports whether the browser reached this server over HTTPS,
+// which decides the session cookie's Secure flag. The server itself
+// speaks plain HTTP, so it has to be told.
+//
+// X-Forwarded-Proto is the usual way, but a proxy sends it only when it
+// is set up to (nginx is not, by default), and without it the cookie
+// went out without Secure on an HTTPS site. So the browser's own word
+// counts as well: the Origin of the login POST. CrossOriginProtection
+// lets through only a same-origin POST, so that Origin is the origin of
+// the page being logged in to.
+//
+// Either header is the requester's to write, and that is fine: it only
+// decides a flag on the cookie handed back to that same requester.
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	if r.TLS != nil {
+		return true
+	}
+	// A chain of proxies makes it a list; the first entry is the one
+	// nearest the browser.
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	if strings.EqualFold(strings.TrimSpace(proto), "https") {
+		return true
+	}
+	if origin, err := url.Parse(r.Header.Get("Origin")); err == nil && strings.EqualFold(origin.Scheme, "https") {
+		return true
+	}
+	return false
 }
 
 // clientIP is the address the ClientIP middleware left in RemoteAddr.

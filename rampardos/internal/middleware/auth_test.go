@@ -382,3 +382,37 @@ func TestCrossSitePostIsRejected(t *testing.T) {
 		t.Fatalf("same-origin post: status = %d, want handler", rec.Code)
 	}
 }
+
+// The cookie's Secure flag depended on X-Forwarded-Proto alone: behind a
+// proxy that does not send it, an HTTPS site handed out a session cookie
+// a plain-HTTP request would carry. The Origin of the login POST says
+// the same thing, and comes from the browser.
+func TestSessionCookieIsSecureWhenTheBrowserIsOnHTTPS(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+		want   bool
+	}{
+		{"no hint", nil, false},
+		{"proxy says https", map[string]string{"X-Forwarded-Proto": "https"}, true},
+		{"chain of proxies", map[string]string{"X-Forwarded-Proto": "https, http"}, true},
+		{"proxy says http", map[string]string{"X-Forwarded-Proto": "http"}, false},
+		{"browser on https, proxy silent", map[string]string{"Origin": "https://maps.example.com"}, true},
+		{"browser on http", map[string]string{"Origin": "http://192.168.1.10:9000"}, false},
+		{"unusable origin", map[string]string{"Origin": "null"}, false},
+	} {
+		a, _, _ := newTestAuth(t)
+		r := loginRequest("admin", "secret", "", "10.0.0.2")
+		for k, v := range tc.header {
+			r.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		a.Login(rec, r)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("%s: login status = %d, want 303", tc.name, rec.Code)
+		}
+		if got := sessionCookie(t, rec).Secure; got != tc.want {
+			t.Errorf("%s: Secure = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

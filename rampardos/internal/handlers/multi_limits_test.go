@@ -54,3 +54,18 @@ func TestRenderedPixels(t *testing.T) {
 		}
 	}
 }
+
+// Components skip the staticmap handler's checks, the style's among
+// them. A style that is not one path element is a bad parameter: it
+// must be refused here, not handed to the renderer to fail on.
+func TestMultiStaticMapRefusesAStyleThatIsNotOneName(t *testing.T) {
+	h := NewMultiStaticMapHandler(nil, newTestStatsController())
+	for _, style := range []string{"basic/.", "basic/", "./basic", "basic/../basic", "../Styles/basic", "..", ""} {
+		body := fmt.Sprintf(`{"grid":[{"direction":"first","maps":[{"direction":"first","map":{"style":%q,"latitude":1,"longitude":1,"zoom":10,"width":100,"height":100,"scale":1}}]}]}`, style)
+		rec := httptest.NewRecorder()
+		h.Post(rec, httptest.NewRequest(http.MethodPost, "/multistaticmap", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Invalid style") {
+			t.Errorf("style %q: status %d, body %q; want 400 Invalid style name", style, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+	}
+}

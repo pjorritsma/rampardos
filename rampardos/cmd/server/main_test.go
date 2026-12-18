@@ -36,6 +36,25 @@ func TestDetachRequestTimeoutStripsDeadline(t *testing.T) {
 	}
 }
 
+func TestWeakAdminPassword(t *testing.T) {
+	for _, tc := range []struct {
+		user, pass string
+		weak       bool
+	}{
+		{"", "", false},                              // dashboard off: nothing to warn about
+		{"admin", "", false},                         // off as well
+		{"admin", "hunter2", true},                   // short
+		{"administrator", "Administrator", true},     // the username
+		{"admin", "eleven-char", true},               // one short of the minimum
+		{"admin", "twelve-chars", false},             // the minimum
+		{"admin", "X2vK9qLm4RtY7wPz8NbA3cDe", false}, // long and random
+	} {
+		if got := weakAdminPassword(tc.user, tc.pass) != ""; got != tc.weak {
+			t.Errorf("weakAdminPassword(%q, %q): weak = %v, want %v", tc.user, tc.pass, got, tc.weak)
+		}
+	}
+}
+
 // pprofRouter mounts pprof the way main does: on the admin router,
 // behind the login.
 func pprofRouter() http.Handler {

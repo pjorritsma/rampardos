@@ -118,7 +118,7 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `HOSTNAME` | HTTP bind hostname | `0.0.0.0` |
 | `REQUEST_TIMEOUT` | Per-request deadline (Go duration: `10s`, `2m`, …) | `10s` |
 | `ADMIN_USERNAME` | Admin dashboard username (empty disables dashboard) | — |
-| `ADMIN_PASSWORD` | Admin dashboard password | — |
+| `ADMIN_PASSWORD` | Admin dashboard password. Startup warns when it is shorter than 12 characters or equal to the username | — |
 | `ADMIN_SESSION_TTL` | How long an admin login lasts (Go duration) | `12h` |
 | `PREVIEW_LATITUDE` | Admin /styles preview centre | `52.5200` |
 | `PREVIEW_LONGITUDE` | Admin /styles preview centre | `13.4050` |
@@ -260,8 +260,16 @@ refused (CSRF protection), and the dashboard cannot be shown in a
 frame.
 
 Serve the dashboard over HTTPS: the password and the session cookie
-travel with every request. The login limit uses the client address
-worked out as described under [Client addresses](#client-addresses).
+travel with every request. The server speaks plain HTTP itself, so TLS
+is the reverse proxy's, and so is `Strict-Transport-Security`: set it
+there. The session cookie is marked `Secure` when the proxy sends
+`X-Forwarded-Proto: https`, or when the browser's login request shows
+it is on HTTPS. The login limit uses the client address worked out as
+described under [Client addresses](#client-addresses).
+
+The settings menu links to `/admin/metrics`: the same Prometheus
+metrics as `/metrics`, behind the login where `/metrics` wants a bearer
+token.
 
 Debug logging (settings menu) prints the request bodies of
 `/staticmap` and `/multistaticmap` to the log. Requests to `/admin`
