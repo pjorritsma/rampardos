@@ -23,7 +23,7 @@ host machine in the directory you intend to keep the data — typically
 the same directory as your `docker-compose.yml`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lenisko/rampardos/master/setup/setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/pjorritsma/rampardos/develop/setup/setup.sh | bash
 ```
 
 What it does:
@@ -52,18 +52,28 @@ robustly than `curl` in a shell script.
 ### Overrides
 
 ```
-TARGET_DIR=/some/path  RAMPARDOS_REF=master  curl ... | bash
+TARGET_DIR=/some/path  RAMPARDOS_REF=develop  curl ... | bash
 ```
 
-`TARGET_DIR` defaults to `$PWD`. `RAMPARDOS_REF` defaults to `master`
+`TARGET_DIR` defaults to `$PWD`. `RAMPARDOS_REF` defaults to `develop`
 and selects which branch/tag the bundled style ZIP is fetched from.
 
 ## Docker
 
+The image is `ghcr.io/pjorritsma/rampardos`, built for amd64 and arm64
+on every push to `develop`. It is public: `docker pull` needs no login.
+
+| Tag | Meaning |
+|---|---|
+| `develop` | Follows every push to `develop`. |
+| `<short commit sha>`, e.g. `05473d1` | One build, never changes. Use this in production. |
+
+There is no `latest` tag.
+
 ```yaml
 services:
   rampardos:
-    image: ghcr.io/lenisko/rampardos:latest
+    image: ghcr.io/pjorritsma/rampardos:develop  # pin a commit tag in production
     container_name: rampardos
     restart: unless-stopped
     user: "${PUID:-0}:${PGID:-0}"
