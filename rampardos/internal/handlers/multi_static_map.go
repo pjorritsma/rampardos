@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	custommw "github.com/lenisko/rampardos/internal/middleware"
 	"github.com/lenisko/rampardos/internal/models"
 	"github.com/lenisko/rampardos/internal/services"
 	"github.com/lenisko/rampardos/internal/utils"
@@ -277,6 +276,9 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 		return sfgResult{img: composed, cached: false}, nil
 	})
 
+	// Same contract as the staticmap path: only work this request ran
+	// is charged — and a composition that failed is still work it ran.
+	chargeRender(r, rendered, sfErr)
 	if sfErr != nil {
 		slog.Error("Failed to generate multi-static map", "error", sfErr)
 		services.GlobalMetrics.RecordError("multistaticmap", "generation_failed")
@@ -286,11 +288,6 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 	res := v.(sfgResult)
 	composed := res.img
 	cached := res.cached
-	// Same contract as the staticmap path: only work this request ran
-	// is charged.
-	if rendered {
-		custommw.ChargeRender(r)
-	}
 	encoded, err := utils.EncodeImage(composed, filepath.Ext(path))
 	if err != nil {
 		slog.Error("Failed to encode multi-static map", "error", err)

@@ -449,6 +449,24 @@ visible in the code.
   has tokens, free ones included, so concurrent duplicates beyond that
   get a 429 instead of joining the shared render. `pruneLocked` must
   skip buckets with requests in flight, or their claims are lost.
+- `/tile` has **its own limiter** (`TILE_RATE_PER_MINUTE` /
+  `TILE_RATE_BURST`, default 600 / 200) on the tile route only, inside
+  the CORS group so a browser can read the 429. It shares the exempt
+  networks, not the budget: a map client asks for a screenful of tiles
+  at once, which the staticmap burst of 20 would refuse outright.
+  Without it a sweep over tile coordinates filled the very queue the
+  staticmap limit shares out. It charges on `ran` from `generateTile`
+  (set when the singleflight callback reached a render or a download),
+  so cached tiles and followers are free. Seeding and staticmap
+  stitching call the handler directly and are never charged here.
+- All three routes charge through `chargeRender`: a generation that
+  ran is charged **even when it failed** (a timed-out render held a
+  worker), except for `renderer.ErrUnknownStyle`, which the renderer
+  learns from one stat before any pool exists — a rejected parameter,
+  and those are free.
+- A bucket must hold a whole token: `NewRenderLimiter` raises a burst
+  under 1 to 1. Admission needs one token, so a smaller bucket
+  refused everyone for good.
 - Budgets are keyed by `renderKey`: the address for IPv4, the /64 for
   IPv6. An IPv6 client is handed a whole /64, so a bucket per address
   was 2^64 budgets with nothing forged. The login limiter still keys

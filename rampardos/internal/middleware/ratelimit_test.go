@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -89,6 +90,44 @@ func TestRenderLimitRefillsOverTime(t *testing.T) {
 	now = now.Add(2 * time.Second) // 60/min = 1 token/s
 	if rec := request(t, h, "10.0.0.5"); rec.Code != http.StatusOK {
 		t.Fatalf("after refill: status %d, want 200", rec.Code)
+	}
+}
+
+// Admission needs one whole token. A bucket that could not hold one —
+// a burst under 1, or a rate under 1 with no burst set — refused every
+// request for good, the first included.
+func TestRenderLimitBurstHoldsAtLeastOneToken(t *testing.T) {
+	for _, cfg := range []RenderLimitConfig{
+		{PerMinute: 60, Burst: 0.5},
+		{PerMinute: 0.5},
+	} {
+		l := NewRenderLimiter(cfg)
+		if l == nil {
+			t.Fatalf("%+v: no limiter", cfg)
+		}
+		now := time.Now()
+		l.now = func() time.Time { return now }
+		h := RenderLimit(l, nil)(billingHandler(true))
+
+		if rec := request(t, h, "203.0.113.30"); rec.Code != http.StatusOK {
+			t.Errorf("%+v: first request status %d, want 200", cfg, rec.Code)
+		}
+		if rec := request(t, h, "203.0.113.30"); rec.Code != http.StatusTooManyRequests {
+			t.Errorf("%+v: second request status %d, want 429", cfg, rec.Code)
+		}
+	}
+}
+
+// A rate that is not a number is "off", like 0. As a limiter its
+// arithmetic would be NaN throughout and nobody would ever be admitted.
+func TestRenderLimitNaNRateIsDisabled(t *testing.T) {
+	if l := NewRenderLimiter(RenderLimitConfig{PerMinute: math.NaN(), Burst: 5}); l != nil {
+		t.Fatal("a NaN rate built a limiter")
+	}
+	// A NaN burst falls back to the rate, as 0 does.
+	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: math.NaN()})
+	if l == nil || l.burst != 60 {
+		t.Fatalf("NaN burst: limiter %+v, want burst 60", l)
 	}
 }
 

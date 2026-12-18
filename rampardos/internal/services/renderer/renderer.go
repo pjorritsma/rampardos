@@ -7,11 +7,17 @@ package renderer
 
 import (
 	"context"
+	"errors"
 	"image"
 	"time"
 
 	"github.com/lenisko/rampardos/internal/models"
 )
+
+// ErrUnknownStyle is returned, wrapped, for a style ID that has no
+// style.json. It is found by a stat before any pool is built, so a
+// caller may treat it as a rejected parameter, not as render work.
+var ErrUnknownStyle = errors.New("renderer: unknown style")
 
 // Renderer produces encoded image bytes for tiles and viewports.
 type Renderer interface {

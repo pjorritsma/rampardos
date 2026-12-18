@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	custommw "github.com/lenisko/rampardos/internal/middleware"
 	"github.com/lenisko/rampardos/internal/models"
 	"github.com/lenisko/rampardos/internal/services"
 	"github.com/lenisko/rampardos/internal/services/renderer"
@@ -315,9 +314,7 @@ func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request,
 	// cost nothing, and neither did joining a render another request
 	// was already running, so a shared viewport stays free however
 	// many clients ask for it, at once or one after another.
-	if rendered {
-		custommw.ChargeRender(r)
-	}
+	chargeRender(r, rendered, genErr)
 	if genErr != nil {
 		slog.Error("Failed to generate static map", "error", genErr)
 		services.GlobalMetrics.RecordError("staticmap", "generation_failed")
