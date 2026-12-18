@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/lenisko/rampardos/internal/models"
@@ -162,15 +165,44 @@ func (sc *StylesController) analyzeStyle(id string) *models.StyleAnalysis {
 	}
 	var missingIcons []string
 	for _, i := range usage.icons {
-		if !iconSet[i] {
+		if !iconAvailable(i, iconSet) {
 			missingIcons = append(missingIcons, i)
 		}
 	}
+	sort.Strings(missingFonts)
+	sort.Strings(missingIcons)
 
 	return &models.StyleAnalysis{
 		MissingFonts: missingFonts,
 		MissingIcons: missingIcons,
 	}
+}
+
+// iconToken is a {field} in an icon name, filled in per feature.
+var iconToken = regexp.MustCompile(`\{[^{}]+\}`)
+
+// iconAvailable reports whether the sprite has an icon a style names. A
+// name with {field} tokens is filled in per feature ("{class}_11" becomes
+// "bus_11"), so it cannot be looked up as written: it counts as present
+// when some sprite name fits it.
+func iconAvailable(name string, sprite map[string]bool) bool {
+	if sprite[name] {
+		return true
+	}
+	if !iconToken.MatchString(name) {
+		return false
+	}
+	parts := iconToken.Split(name, -1)
+	for i, part := range parts {
+		parts[i] = regexp.QuoteMeta(part)
+	}
+	pattern := regexp.MustCompile("^" + strings.Join(parts, ".+") + "$")
+	for icon := range sprite {
+		if pattern.MatchString(icon) {
+			return true
+		}
+	}
+	return false
 }
 
 type styleUsage struct {
