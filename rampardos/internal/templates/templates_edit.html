@@ -2,469 +2,1091 @@
 
 {{define "stylesheets"}}
 <style>
-    #preview {
+    /* Editor left, preview and test data right; one column below xl,
+       with the preview first so a phone sees the result before the code. */
+    .tpl-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+        gap: 1.25rem;
+        align-items: start;
+    }
+    .tpl-side {
+        position: sticky;
+        top: 1.25rem;
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
+        max-height: calc(100vh - 2.5rem);
+        overflow-y: auto;
+    }
+    @media (max-width: 1199.98px) {
+        .tpl-layout { grid-template-columns: minmax(0, 1fr); }
+        .tpl-side { display: contents; }
+        .tpl-card-preview { order: -1; }
+        .tpl-card-testdata { order: 1; }
+    }
+
+    .min-w-0 { min-width: 0; }
+
+    .code-editor {
+        border: 1px solid var(--app-border-strong);
+        border-radius: .5rem;
+    }
+
+    .preview-frame {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 220px;
+        padding: .5rem;
+        background: var(--app-surface-2);
+        border: 1px dashed var(--app-border-strong);
+        border-radius: .5rem;
+    }
+    .preview-frame img {
+        display: block;
+        max-width: 100%;
+        max-height: 60vh;
+        height: auto;
+        border-radius: .35rem;
+    }
+    .preview-message {
+        width: 100%;
+        margin: 0;
+        white-space: pre-wrap;
+        font-size: .82rem;
+        color: var(--app-muted);
+        text-align: center;
+    }
+    .preview-message.is-error { color: var(--app-danger); text-align: left; font-family: var(--bs-font-monospace); }
+
+    /* ---------- History ---------- */
+    .history-body { display: flex; flex-direction: column; }
+    .history-layout {
+        display: grid;
+        grid-template-columns: 310px minmax(0, 1fr);
+        height: min(78vh, 860px);
+        min-height: 0;
+    }
+    .history-list {
+        border-right: 1px solid var(--app-border);
+        overflow-y: auto;
+        padding: .5rem;
+    }
+    .history-item {
         display: block;
         width: 100%;
-        height: auto;
-        padding: 0;
+        text-align: left;
+        background: none;
+        border: 0;
+        border-radius: .5rem;
+        padding: .55rem .7rem;
+        color: inherit;
     }
-    #preview-container {
-        position: relative;
+    .history-item + .history-item { margin-top: 2px; }
+    .history-item:hover { background: var(--app-surface-3); }
+    .history-item.active { background: var(--app-accent-soft); }
+    .history-item:focus-visible { outline: 2px solid rgba(var(--app-accent-rgb), .5); outline-offset: -2px; }
+    .history-item-title { font-weight: 550; font-size: .875rem; color: var(--bs-emphasis-color); }
+    .history-item-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .1rem .6rem;
+        margin-top: .15rem;
+        font-size: .78rem;
+        color: var(--app-muted);
     }
-    /* Mobile layout */
-    @media (max-width: 1199px) {
-        .desktop-layout { display: none !important; }
-        .mobile-layout { display: block !important; }
-        #content-mobile { min-height: 300px; overflow: auto; padding: 0; }
-        #test-data-mobile { min-height: 100px; overflow: auto; padding: 0; }
+    .history-stat { font-variant-numeric: tabular-nums; font-weight: 550; }
+    .text-add { color: var(--app-success); }
+    .text-del { color: var(--app-danger); }
+
+    .history-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .history-detail-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: .75rem;
+        padding: .9rem 1.25rem;
+        border-bottom: 1px solid var(--app-border);
     }
-    @media (min-width: 1200px) {
-        .desktop-layout { display: flex !important; }
-        .mobile-layout { display: none !important; }
+    .history-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .5rem .75rem;
+        padding: .6rem 1.25rem;
+        border-bottom: 1px solid var(--app-border);
     }
-    #preview-mobile {
-        display: block;
+    .history-toolbar .segmented { min-width: min(100%, 420px); }
+    .history-legend { font-size: .78rem; color: var(--app-muted); }
+    .history-view { flex: 1; overflow: auto; min-height: 0; }
+    .history-view .preview-frame { margin: 1rem 1.25rem; }
+    .history-note { padding: .75rem 1.25rem; font-size: .85rem; color: var(--app-muted); border-bottom: 1px solid var(--app-border); }
+
+    @media (max-width: 991.98px) {
+        .history-layout {
+            flex: 1 1 auto;
+            height: auto;
+            grid-template-columns: minmax(0, 1fr);
+            grid-template-rows: auto minmax(0, 1fr);
+        }
+        .history-list { border-right: 0; border-bottom: 1px solid var(--app-border); max-height: 30vh; }
+        .history-detail-head, .history-toolbar { padding-left: 1rem; padding-right: 1rem; }
+    }
+
+    /* ---------- Diff ---------- */
+    .diff {
+        min-width: 100%;
+        border-collapse: collapse;
+        font-family: var(--bs-font-monospace);
+        font-size: .78rem;
+        line-height: 1.55;
+    }
+    .diff td { padding: 0 .5rem; vertical-align: top; }
+    .diff .ln {
+        width: 1%;
+        min-width: 3.2rem;
+        padding-right: .6rem;
+        text-align: right;
+        white-space: nowrap;
+        color: var(--app-faint);
+        user-select: none;
+    }
+    .diff .sign { width: 1%; padding: 0 .3rem; color: var(--app-faint); user-select: none; }
+    .diff .code { white-space: pre; tab-size: 4; }
+    .diff tr.add { background: var(--app-success-soft); }
+    .diff tr.del { background: var(--app-danger-soft); }
+    .diff tr.add .sign { color: var(--app-success); }
+    .diff tr.del .sign { color: var(--app-danger); }
+    .diff mark { padding: 0; border-radius: 2px; color: inherit; }
+    .diff tr.add mark { background: color-mix(in srgb, var(--app-success) 32%, transparent); }
+    .diff tr.del mark { background: color-mix(in srgb, var(--app-danger) 32%, transparent); }
+    .diff tr.expand td { padding: 0; background: var(--app-surface-2); text-align: center; }
+    .diff tr.expand button {
         width: 100%;
-        height: auto;
-        padding: 0;
+        padding: .2rem .5rem;
+        border: 0;
+        background: none;
+        font-family: var(--bs-body-font-family);
+        font-size: .76rem;
+        color: var(--app-accent-text);
     }
-    #preview-container-mobile {
-        position: relative;
-    }
-    #content {
-        min-height: 500px;
-        overflow: auto;
-        padding: 0;
-    }
-    #test-data {
-        min-height: 100px;
-        overflow: auto;
-        padding: 0;
-    }
+    .diff tr.expand button:hover { background: var(--app-surface-3); }
+    .diff.diff-full .ln-new, .diff.diff-full .sign { display: none; }
 </style>
 {{end}}
 
 {{define "scripts"}}
 {{template "ace"}}
 <script>
-    var requestId = 0
-    var testDataEditor
-    var contentEditor
-    var testDataEditorMobile
-    var contentEditorMobile
-    var templateName = '{{.TemplateName}}'
-    var isMobile = window.innerWidth < 1200
+    var templateName = {{.TemplateName}}
+    var isNew = !templateName
+    var contentEditor, testDataEditor
+    var savedContent = '', savedTestData = ''
+    var saving = false
+    var lastSaved = null
+    var previewSeq = 0, previewTimer = null
 
-    function getActiveEditors() {
-        if (isMobile) {
-            return { content: contentEditorMobile, testData: testDataEditorMobile }
-        }
-        return { content: contentEditor, testData: testDataEditor }
-    }
+    // ---------- Setup ----------
 
-    $(function() {
-        ace.config.set(
-            "basePath",
-            "/static/js/"
-        )
+    $(function () {
+        ace.config.set('basePath', '/static/js/')
+        var JSONMode = ace.require('ace/mode/json').Mode
 
-        const JSONMode = ace.require("ace/mode/json").Mode
-        const isDark = document.documentElement.getAttribute('data-bs-theme') === 'dark'
-        const aceTheme = isDark ? 'ace/theme/monokai' : 'ace/theme/chrome'
-
-        // Desktop editors
-        testDataEditor = ace.edit("test-data")
-        testDataEditor.session.setMode(new JSONMode())
-        testDataEditor.setTheme(aceTheme)
-        testDataEditor.setOptions({ maxLines: Infinity })
-        testDataEditor.on('change', function() {
-            if (!isMobile) updatePreview(false)
-        })
-
-        contentEditor = ace.edit("content")
+        contentEditor = ace.edit('content')
         contentEditor.session.setMode(new JSONMode())
-        contentEditor.setTheme(aceTheme)
-        contentEditor.setOptions({ maxLines: Infinity, useWorker: false })
-        contentEditor.on('change', function() {
-            if (!isMobile) updatePreview(true)
-        })
+        contentEditor.setOptions({ minLines: 20, maxLines: Infinity, useWorker: false, showPrintMargin: false, fontSize: 13 })
 
-        // Mobile editors
-        testDataEditorMobile = ace.edit("test-data-mobile")
-        testDataEditorMobile.session.setMode(new JSONMode())
-        testDataEditorMobile.setTheme(aceTheme)
-        testDataEditorMobile.setOptions({ maxLines: Infinity })
-        testDataEditorMobile.on('change', function() {
-            if (isMobile) updatePreview(false)
-        })
+        testDataEditor = ace.edit('test-data')
+        testDataEditor.session.setMode(new JSONMode())
+        testDataEditor.setOptions({ minLines: 8, maxLines: 24, showPrintMargin: false, fontSize: 13 })
 
-        contentEditorMobile = ace.edit("content-mobile")
-        contentEditorMobile.session.setMode(new JSONMode())
-        contentEditorMobile.setTheme(aceTheme)
-        contentEditorMobile.setOptions({ maxLines: Infinity, useWorker: false })
-        contentEditorMobile.on('change', function() {
-            if (isMobile) updatePreview(true)
-        })
+        setEditorTheme(document.documentElement.getAttribute('data-bs-theme') === 'dark')
+        window.addEventListener('themeChanged', function (e) { setEditorTheme(e.detail.dark) })
 
-        let serverTestData = document.getElementById('server-test-data').value
-        if (serverTestData) {
-            testDataEditor.setValue(serverTestData, -1)
-            testDataEditorMobile.setValue(serverTestData, -1)
-        } else {
-            let oldTestData = window.localStorage.getItem("test-data-"+templateName)
-            if (oldTestData) {
-                testDataEditor.setValue(oldTestData, -1)
-                testDataEditorMobile.setValue(oldTestData, -1)
-            }
-        }
+        savedContent = contentEditor.getValue()
+        savedTestData = document.getElementById('server-test-data').value
+        var testData = savedTestData
+        if (!testData && isNew) testData = window.localStorage.getItem('test-data-') || ''
+        testDataEditor.setValue(testData, -1)
 
-        // Sync name inputs
-        $('#name, #name-mobile').on('input', function() {
-            var val = $(this).val()
-            $('#name').val(val)
-            $('#name-mobile').val(val)
-        })
-
-        // Listen for theme changes
-        window.addEventListener('themeChanged', function(e) {
-            var theme = e.detail.dark ? 'ace/theme/monokai' : 'ace/theme/chrome';
-            testDataEditor.setTheme(theme);
-            contentEditor.setTheme(theme);
-            testDataEditorMobile.setTheme(theme);
-            contentEditorMobile.setTheme(theme);
-        });
-
-        // Handle resize
-        window.addEventListener('resize', function() {
-            isMobile = window.innerWidth < 1200
-        });
-
-        // Load previous versions
-        loadVersions()
-    });
-
-    function updatePreview(templateChanges) {
-        if (templateChanges) {
-            window.onbeforeunload = function() {
-                return 'Template has unsaved changes!'
-            }
-        }
-
-        const editors = getActiveEditors()
-        const testData = editors.testData.getValue()
-        if (!testData) { return }
-        const content = editors.content.getValue()
-        if (!content) { return }
-        // Keep localStorage as fallback for unsaved templates
-        if (!templateName) {
-            window.localStorage.setItem("test-data-"+templateName, testData)
-        }
-
-        const mode = content.includes('"grid"') ? 'MultiStaticMap' : 'StaticMap'
-        setPreviewState('loading')
-        let data
-        try {
-            data = JSON.stringify({template: content, context: JSON.parse(testData), mode})
-        } catch {
-            return showTextPreview('Failed to render preview:\nTest Data is invalid JSON!')
-        }
-        requestId += 1
-        let targetRequestId = requestId
-        // Wait 1s before sending preview request to allow pending saves to complete
-        setTimeout(function() {
-            if (targetRequestId !== requestId) return
-            setPreviewState('generating')
-            $.ajax({
-                type: "POST",
-                url: "/admin/api/templates/preview?pregenerate=true",
-                data: data,
-                contentType: "application/json",
-                success: function(id) {
-                    if (targetRequestId === requestId) {
-                        showPreview(id, mode)
-                    }
-                },
-                error: function(data, error, errorText) {
-                    if (targetRequestId === requestId) {
-                        showTextPreview('Failed to render preview:\n' + (data.responseJSON ? data.responseJSON.reason : errorText))
-                    }
-                }
+        ;[contentEditor, testDataEditor].forEach(function (editor) {
+            editor.commands.addCommand({
+                name: 'save',
+                bindKey: { win: 'Ctrl-S', mac: 'Command-S' },
+                exec: function () { saveTemplate() }
             })
-        }, 500)
+        })
+        document.addEventListener('keydown', function (e) {
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || '').toLowerCase() === 's') {
+                e.preventDefault()
+                if (!document.querySelector('.modal.show')) saveTemplate()
+            }
+        })
+
+        contentEditor.on('change', function () {
+            updateSaveState()
+            updateNameUrl()
+            schedulePreview()
+        })
+        testDataEditor.on('change', function () {
+            updateTestDataState()
+            if (isNew) window.localStorage.setItem('test-data-', testDataEditor.getValue())
+            schedulePreview()
+        })
+        $('#name').on('input', function () {
+            updateSaveState()
+            updateNameUrl()
+        })
+
+        window.addEventListener('beforeunload', function (e) {
+            if (isDirty() && !saving) {
+                e.preventDefault()
+                e.returnValue = ''
+            }
+        })
+
+        initHistory()
+        updateSaveState()
+        updateTestDataState()
+        updateNameUrl()
+        renderPreview()
+        loadHistory()
+        setInterval(updateSaveState, 30000)
+    })
+
+    function setEditorTheme(dark) {
+        var theme = dark ? 'ace/theme/monokai' : 'ace/theme/chrome'
+        contentEditor.setTheme(theme)
+        testDataEditor.setTheme(theme)
     }
 
-    function setPreviewState(state) {
-        var badge = $('#preview-badge, #preview-badge-mobile')
-        badge.removeClass('bg-secondary bg-warning bg-info bg-success bg-danger')
-        switch(state) {
-            case 'waiting':
-                badge.addClass('bg-secondary').html('<i class="fas fa-clock"></i> Waiting for input...')
-                break
-            case 'loading':
-                badge.addClass('bg-warning').html('<i class="fas fa-spinner fa-spin"></i> Loading...')
-                break
-            case 'generating':
-                badge.addClass('bg-info').html('<i class="fas fa-cog fa-spin"></i> Generating...')
-                break
-            case 'loaded':
-                badge.addClass('bg-success').html('<i class="fas fa-check"></i> Loaded')
-                break
-            case 'error':
-                badge.addClass('bg-danger').html('<i class="fas fa-exclamation-triangle"></i> Error')
-                break
+    function currentName() {
+        return $('#name').val().trim()
+    }
+
+    function modeOf(content) {
+        return content.includes('"grid"') ? 'MultiStaticMap' : 'StaticMap'
+    }
+
+    function isDirty() {
+        return contentEditor.getValue() !== savedContent || currentName() !== templateName
+    }
+
+    function updateSaveState() {
+        var dirty = isDirty()
+        var state = $('#save-state')
+        if (dirty) {
+            state.attr('class', 'status status-warning').text('Unsaved changes')
+        } else if (isNew) {
+            state.attr('class', 'status').text('Not saved yet')
+        } else {
+            state.attr('class', 'status status-success')
+                .text(lastSaved ? 'Saved ' + relTime(lastSaved) : 'Saved')
+                .attr('title', lastSaved ? fmtDate(lastSaved) : '')
         }
+        $('#save-btn').prop('disabled', !dirty || saving)
     }
 
-    function showTextPreview(text) {
-        setPreviewState('error')
-        $('#preview-error, #preview-error-mobile').html(text)
-        $('#preview-error, #preview-error-mobile').prop("rows", text.split(/\r\n|\r|\n/).length)
-        $('#preview-error, #preview-error-mobile').show()
-        $('#preview, #preview-mobile').hide()
+    function updateTestDataState() {
+        var dirty = testDataEditor.getValue() !== savedTestData
+        $('#testdata-state').toggleClass('d-none', !dirty)
     }
 
-    function showPreview(id, mode) {
-        // Preload image before replacing
-        var newImg = new Image()
-        newImg.onload = function() {
-            $('#preview, #preview-mobile').prop("src", newImg.src)
-            $('#preview-error, #preview-error-mobile').hide()
-            $('#preview, #preview-mobile').show()
-            setPreviewState('loaded')
-        }
-        newImg.onerror = function() {
-            showTextPreview('Failed to load preview image')
-        }
-        newImg.src = '/' + mode.toLowerCase() + '/pregenerated/' + id
+    function updateNameUrl() {
+        var path = modeOf(contentEditor.getValue()) === 'MultiStaticMap' ? 'multistaticmap' : 'staticmap'
+        $('#name-url').text('/' + path + '/' + (currentName() || '{name}'))
     }
 
-    function saveTestData() {
-        const editors = getActiveEditors()
-        const testData = editors.testData.getValue()
-        const name = $('#name').val() || $('#name-mobile').val()
-        if (!name) {
-            showToast('Please enter a template name first', 'warning')
+    // ---------- Preview ----------
+
+    function schedulePreview() {
+        clearTimeout(previewTimer)
+        previewSeq++
+        setPreviewState('pending')
+        previewTimer = setTimeout(renderPreview, 500)
+    }
+
+    function renderPreview() {
+        var content = contentEditor.getValue()
+        var testData = testDataEditor.getValue()
+        var seq = ++previewSeq
+        if (!content.trim() || !testData.trim()) {
+            showPreviewMessage('Enter test data to see a preview.', false)
+            setPreviewState('waiting')
             return
         }
-        $.ajax({
-            type: "POST",
-            url: "/admin/api/templates/testdata",
-            data: JSON.stringify({name: name, testData: testData}),
-            contentType: "application/json",
-            success: function() {
-                showToast('Test data saved!', 'success')
-            },
-            error: function(data, error, errorText) {
-                showToast('Failed to save test data: ' + (data.responseJSON ? data.responseJSON.reason : errorText), 'danger')
-            }
+        var context
+        try {
+            context = JSON.parse(testData)
+        } catch (e) {
+            showPreviewMessage('Test data is not valid JSON:\n' + e.message, true)
+            setPreviewState('error')
+            return
+        }
+        setPreviewState('generating')
+        requestPreview(content, context).then(function (img) {
+            if (seq !== previewSeq) return
+            showPreviewImage($('#preview'), img)
+            setPreviewState('loaded', img.naturalWidth + ' × ' + img.naturalHeight)
+        }, function (err) {
+            if (seq !== previewSeq) return
+            showPreviewMessage('Failed to render preview:\n' + err, true)
+            setPreviewState('error')
         })
     }
 
-    function validateMustacheTemplate(content) {
-        // Extract all mustache tags from the content
-        const mustacheTagRegex = /\{\{[#^/]?[\w.]+\}\}/g
-        const tags = content.match(mustacheTagRegex)
-        
-        if (!tags) {
-            return { valid: true }
-        }
-
-        // Try to parse the template with Mustache.js
-        try {
-            Mustache.parse(content)
-            return { valid: true }
-        } catch (e) {
-            return { valid: false, error: e.message }
-        }
+    // requestPreview renders content with context and resolves to the
+    // loaded image.
+    function requestPreview(content, context) {
+        var mode = modeOf(content)
+        return new Promise(function (resolve, reject) {
+            $.ajax({
+                type: 'POST',
+                url: '/admin/api/templates/preview?pregenerate=true',
+                data: JSON.stringify({ template: content, context: context, mode: mode }),
+                contentType: 'application/json',
+                success: function (id) {
+                    var img = new Image()
+                    img.onload = function () { resolve(img) }
+                    img.onerror = function () { reject('The rendered image could not be loaded') }
+                    img.src = '/' + mode.toLowerCase() + '/pregenerated/' + String(id).trim()
+                },
+                error: function (xhr, status, text) { reject(xhrError(xhr, text)) }
+            })
+        })
     }
 
-    function saveTemplate() {
-        const editors = getActiveEditors()
-        const content = editors.content.getValue()
-        const name = $('#name').val() || $('#name-mobile').val()
-        const oldName = templateName
+    function showPreviewImage(frame, img) {
+        var link = $('<a target="_blank" rel="noopener" title="Open full size"></a>').attr('href', img.src)
+        link.append($('<img alt="Rendered preview">').attr('src', img.src))
+        frame.empty().append(link)
+    }
 
-        // Validate Mustache syntax before saving
-        const validation = validateMustacheTemplate(content)
-        if (!validation.valid) {
-            showToast('Invalid template syntax: ' + validation.error, 'danger')
+    function showPreviewMessage(text, isError) {
+        $('#preview').empty().append($('<pre class="preview-message"></pre>').toggleClass('is-error', isError).text(text))
+    }
+
+    function setPreviewState(state, detail) {
+        var badge = $('#preview-state')
+        var states = {
+            waiting: ['status', 'Waiting for input'],
+            pending: ['status status-info', 'Changes pending…'],
+            generating: ['status status-info', 'Rendering…'],
+            loaded: ['status status-success', 'Up to date'],
+            error: ['status status-danger', 'Error']
+        }
+        badge.attr('class', states[state][0]).text(states[state][1])
+        $('#preview-size').text(detail || '')
+    }
+
+    // ---------- Save ----------
+
+    function saveTemplate() {
+        if (saving) return false
+        var name = currentName()
+        var content = contentEditor.getValue()
+        if (!name) {
+            showToast('Enter a template name first', 'warning')
+            $('#name').trigger('focus')
+            return false
+        }
+        if (!content.trim()) {
+            showToast('The template is empty', 'warning')
+            return false
+        }
+        if (!isDirty()) {
+            showToast('No changes to save', 'info')
             return false
         }
 
-        data = JSON.stringify({template: content, name, oldName})
+        saving = true
+        setBusy('#save-btn', true, 'Saving…')
         $.ajax({
-            type: "POST",
-            url: "/admin/api/templates/save",
-            data: data,
-            contentType: "application/json",
-            success: function(id) {
-                window.onbeforeunload = null
-                window.location = '/admin/templates'
+            type: 'POST',
+            url: '/admin/api/templates/save',
+            data: JSON.stringify({ template: content, name: name, oldName: templateName }),
+            contentType: 'application/json',
+            success: function () {
+                if (name !== templateName) {
+                    // A new or renamed template lives at another URL. Take
+                    // unsaved test data along, or it is lost on the way.
+                    var done = function () { window.location = '/admin/templates/edit/' + encodeURIComponent(name) }
+                    var testData = testDataEditor.getValue()
+                    if (testData && testData !== savedTestData) {
+                        postTestData(name, testData).always(done)
+                    } else {
+                        done()
+                    }
+                    return
+                }
+                saving = false
+                savedContent = content
+                setBusy('#save-btn', false)
+                updateSaveState()
+                showToast('Template saved', 'success')
+                loadHistory()
             },
-            error: function(data, error, errorText) {
-                showToast('Failed to save Template: ' + (data.responseJSON ? data.responseJSON.reason : errorText), 'danger')
+            error: function (xhr, status, text) {
+                saving = false
+                setBusy('#save-btn', false)
+                updateSaveState()
+                showToast('Failed to save template: ' + xhrError(xhr, text), 'danger')
             }
         })
         return false
     }
 
-    function formatTimestamp(ts) {
-        const d = new Date(ts * 1000)
-        const pad = n => n.toString().padStart(2, '0')
-        return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate()) + ' ' + 
-               pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds())
+    function postTestData(name, testData) {
+        return $.ajax({
+            type: 'POST',
+            url: '/admin/api/templates/testdata',
+            data: JSON.stringify({ name: name, testData: testData }),
+            contentType: 'application/json'
+        })
     }
 
-    function loadVersions() {
-        if (!templateName) return
-        $.ajax({
-            type: "GET",
-            url: "/admin/api/templates/versions/" + encodeURIComponent(templateName),
-            success: function(versions) {
-                const select = $('#version-select, #version-select-mobile')
-                select.empty()
-                select.append('<option value="">Previous Versions</option>')
-                if (versions && versions.length > 0) {
-                    versions.forEach(function(ts) {
-                        select.append('<option value="' + ts + '">' + formatTimestamp(ts) + '</option>')
-                    })
-                    select.prop('disabled', false)
-                } else {
-                    select.prop('disabled', true)
+    function saveTestData(btn) {
+        var name = templateName || currentName()
+        if (!name) {
+            showToast('Enter a template name first', 'warning')
+            return
+        }
+        var testData = testDataEditor.getValue()
+        setBusy(btn, true)
+        postTestData(name, testData).then(function () {
+            savedTestData = testData
+            updateTestDataState()
+            showToast('Test data saved', 'success')
+        }, function (xhr, status, text) {
+            showToast('Failed to save test data: ' + xhrError(xhr, text), 'danger')
+        }).always(function () { setBusy(btn, false) })
+    }
+
+    function formatTestData() {
+        var value = testDataEditor.getValue()
+        if (!value.trim()) return
+        try {
+            testDataEditor.setValue(JSON.stringify(JSON.parse(value), null, 2), -1)
+        } catch (e) {
+            showToast('Test data is not valid JSON: ' + e.message, 'warning')
+        }
+    }
+
+    // ---------- Time ----------
+
+    function fmtDate(ts) {
+        return new Date(ts * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
+    }
+
+    var rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+    function relTime(ts) {
+        var s = Date.now() / 1000 - ts
+        if (Math.abs(s) < 45) return 'just now'
+        var units = [[3600, 'minute', 60], [86400, 'hour', 3600], [604800, 'day', 86400], [2629800, 'week', 604800], [31557600, 'month', 2629800], [Infinity, 'year', 31557600]]
+        for (var i = 0; i < units.length; i++) {
+            if (Math.abs(s) < units[i][0]) return rtf.format(-Math.round(s / units[i][2]), units[i][1])
+        }
+    }
+
+    function fmtSizeDelta(n) {
+        if (!n) return '±0 B'
+        return (n > 0 ? '+' : '−') + formatBytes(Math.abs(n))
+    }
+
+    // ---------- Diff ----------
+
+    // diffLines returns the edit script from a to b as {t, a, b} ops:
+    // t is '=', '-' or '+', and a and b are line indexes (null where the
+    // line is absent on that side).
+    function diffLines(a, b) {
+        var pre = 0
+        while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++
+        var endA = a.length, endB = b.length
+        while (endA > pre && endB > pre && a[endA - 1] === b[endB - 1]) { endA--; endB-- }
+
+        var ops = []
+        for (var i = 0; i < pre; i++) ops.push({ t: '=', a: i, b: i })
+        myers(a.slice(pre, endA), b.slice(pre, endB)).forEach(function (op) {
+            ops.push({ t: op.t, a: op.a === null ? null : op.a + pre, b: op.b === null ? null : op.b + pre })
+        })
+        for (var j = 0; endA + j < a.length; j++) ops.push({ t: '=', a: endA + j, b: endB + j })
+        return ops
+    }
+
+    // myers is the O(ND) shortest edit script. Each round keeps only the
+    // part of the frontier it touched, so memory grows with D², and a
+    // diff past maxD rounds falls back to replacing every line.
+    function myers(A, B) {
+        var N = A.length, M = B.length, i
+        var ops = []
+        if (N === 0 || M === 0) {
+            for (i = 0; i < N; i++) ops.push({ t: '-', a: i, b: null })
+            for (i = 0; i < M; i++) ops.push({ t: '+', a: null, b: i })
+            return ops
+        }
+        var max = N + M, off = max + 1, maxD = 1500
+        var v = new Int32Array(2 * max + 3)
+        var trace = []
+        var found = false
+        for (var d = 0; d <= max && !found; d++) {
+            if (d > maxD) return myers(A, []).concat(myers([], B))
+            trace.push(v.slice(off - d - 1, off + d + 2))
+            for (var k = -d; k <= d; k += 2) {
+                var x = (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) ? v[off + k + 1] : v[off + k - 1] + 1
+                var y = x - k
+                while (x < N && y < M && A[x] === B[y]) { x++; y++ }
+                v[off + k] = x
+                if (x >= N && y >= M) { found = true; break }
+            }
+        }
+
+        var cx = N, cy = M
+        for (var r = trace.length - 1; r >= 0; r--) {
+            var w = trace[r], base = r + 1
+            var ck = cx - cy
+            var prevK = (ck === -r || (ck !== r && w[ck - 1 + base] < w[ck + 1 + base])) ? ck + 1 : ck - 1
+            var prevX = w[prevK + base], prevY = prevX - prevK
+            while (cx > prevX && cy > prevY) { cx--; cy--; ops.push({ t: '=', a: cx, b: cy }) }
+            if (r > 0) {
+                if (cx === prevX) { cy--; ops.push({ t: '+', a: null, b: cy }) }
+                else { cx--; ops.push({ t: '-', a: cx, b: null }) }
+            }
+        }
+        return ops.reverse()
+    }
+
+    function diffStats(oldText, newText) {
+        var added = 0, removed = 0
+        diffLines(oldText.split('\n'), newText.split('\n')).forEach(function (op) {
+            if (op.t === '+') added++
+            else if (op.t === '-') removed++
+        })
+        return { added: added, removed: removed }
+    }
+
+    // markChange highlights what differs between a removed and an added
+    // line: the part between their common prefix and suffix.
+    function markChange(a, b) {
+        var p = 0, max = Math.min(a.length, b.length)
+        while (p < max && a[p] === b[p]) p++
+        var s = 0
+        while (s < max - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++
+        if (p + s === 0) return [escapeHtml(a), escapeHtml(b)]
+        var wrap = function (t) {
+            var mid = t.slice(p, t.length - s)
+            return escapeHtml(t.slice(0, p)) + (mid ? '<mark>' + escapeHtml(mid) + '</mark>' : '') + escapeHtml(t.slice(t.length - s))
+        }
+        return [wrap(a), wrap(b)]
+    }
+
+    // renderDiff builds a unified diff table of oldText → newText with
+    // `context` lines around each change; longer unchanged runs fold into
+    // a row that expands them. With full, every line shows unfolded.
+    function renderDiff(oldText, newText, opts) {
+        opts = opts || {}
+        var context = opts.context === undefined ? 3 : opts.context
+        var a = oldText.split('\n'), b = newText.split('\n')
+        var ops = opts.full ? b.map(function (_, i) { return { t: '=', a: i, b: i } }) : diffLines(a, b)
+
+        // Within each changed block, removals first, then additions, with
+        // the n-th removal paired with the n-th addition for highlighting.
+        var rows = [], added = 0, removed = 0
+        for (var i = 0; i < ops.length;) {
+            if (ops[i].t === '=') {
+                rows.push({ t: '=', a: ops[i].a, b: ops[i].b, html: escapeHtml(b[ops[i].b]) })
+                i++
+                continue
+            }
+            var dels = [], adds = []
+            while (i < ops.length && ops[i].t !== '=') {
+                (ops[i].t === '-' ? dels : adds).push(ops[i])
+                i++
+            }
+            removed += dels.length
+            added += adds.length
+            var delHtml = dels.map(function (op) { return escapeHtml(a[op.a]) })
+            var addHtml = adds.map(function (op) { return escapeHtml(b[op.b]) })
+            for (var n = 0; n < Math.min(dels.length, adds.length); n++) {
+                var marked = markChange(a[dels[n].a], b[adds[n].b])
+                delHtml[n] = marked[0]
+                addHtml[n] = marked[1]
+            }
+            dels.forEach(function (op, n) { rows.push({ t: '-', a: op.a, b: null, html: delHtml[n] }) })
+            adds.forEach(function (op, n) { rows.push({ t: '+', a: null, b: op.b, html: addHtml[n] }) })
+        }
+
+        var rowHtml = function (r) {
+            var cls = r.t === '+' ? 'add' : r.t === '-' ? 'del' : ''
+            var sign = r.t === '+' ? '+' : r.t === '-' ? '−' : ' '
+            return '<tr class="' + cls + '"><td class="ln">' + (r.a === null ? '' : r.a + 1) + '</td>' +
+                '<td class="ln ln-new">' + (r.b === null ? '' : r.b + 1) + '</td>' +
+                '<td class="sign">' + sign + '</td><td class="code">' + (r.html || ' ') + '</td></tr>'
+        }
+
+        var html = '<table class="diff' + (opts.full ? ' diff-full' : '') + '"><tbody>'
+        for (var j = 0; j < rows.length;) {
+            if (opts.full || rows[j].t !== '=') {
+                html += rowHtml(rows[j++])
+                continue
+            }
+            var start = j
+            while (j < rows.length && rows[j].t === '=') j++
+            var keepHead = start === 0 ? 0 : context
+            var keepTail = j === rows.length ? 0 : context
+            if (j - start <= keepHead + keepTail + 1) {
+                for (var q = start; q < j; q++) html += rowHtml(rows[q])
+                continue
+            }
+            for (q = start; q < start + keepHead; q++) html += rowHtml(rows[q])
+            var hidden = j - keepTail - (start + keepHead)
+            html += '</tbody><tbody><tr class="expand"><td colspan="4"><button type="button" class="diff-expand">' +
+                '<i class="fas fa-arrows-alt-v me-1"></i>Show ' + hidden + ' unchanged line' + (hidden === 1 ? '' : 's') + '</button></td></tr></tbody><tbody hidden>'
+            for (q = start + keepHead; q < j - keepTail; q++) html += rowHtml(rows[q])
+            html += '</tbody><tbody>'
+            for (q = j - keepTail; q < j; q++) html += rowHtml(rows[q])
+        }
+        html += '</tbody></table>'
+        return { html: html, added: added, removed: removed }
+    }
+
+    // ---------- History ----------
+
+    // A template's history is its live file plus the copies earlier saves
+    // replaced. A copy is named by the time it was replaced; it was
+    // written by the save that replaced the copy before it, so that copy's
+    // time is when it went live.
+    var hist = {
+        entries: [],
+        contents: {},
+        stats: {},
+        previews: {},
+        selected: null,
+        open: false,
+        view: 'changes',
+        seq: 0,
+        deleteArmed: null
+    }
+
+    function initHistory() {
+        $('#history-list').on('click', '.history-item', function () {
+            selectEntry($(this).attr('data-id'))
+        }).on('keydown', '.history-item', function (e) {
+            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+            e.preventDefault()
+            var next = e.key === 'ArrowDown' ? $(this).next('.history-item') : $(this).prev('.history-item')
+            if (next.length) {
+                selectEntry(next.attr('data-id'))
+                next.trigger('focus')
+            }
+        })
+        $('#history-views input').on('change', function () {
+            hist.view = this.value
+            renderView()
+        })
+        $('#hd-view').on('click', '.diff-expand', function () {
+            var row = $(this).closest('tbody')
+            row.next('tbody').prop('hidden', false)
+            row.remove()
+        })
+        $('#historyModal').on('hidden.bs.modal', function () {
+            hist.open = false
+            disarmDelete()
+        })
+    }
+
+    function loadHistory() {
+        if (isNew) return Promise.resolve()
+        return Promise.resolve($.getJSON('/admin/api/templates/versions/' + encodeURIComponent(templateName))).then(function (data) {
+            var versions = data.versions || []
+            var entries = []
+            if (data.current) {
+                lastSaved = data.current.timestamp
+                entries.push({ id: 'live', live: true, size: data.current.size, from: data.current.timestamp, until: null })
+            }
+            versions.forEach(function (v, i) {
+                var older = versions[i + 1]
+                entries.push({ id: String(v.timestamp), ts: v.timestamp, size: v.size, from: older ? older.timestamp : null, until: v.timestamp })
+            })
+            hist.entries = entries
+            // The live file changed: what its predecessor's diff showed is stale.
+            delete hist.stats.live
+            delete hist.previews.live
+            $('#history-count').text(versions.length).toggleClass('d-none', versions.length === 0)
+            updateSaveState()
+            if (hist.open) {
+                renderHistoryList()
+                var keep = hist.entries.some(function (e) { return e.id === hist.selected })
+                selectEntry(keep ? hist.selected : hist.entries.length ? hist.entries[0].id : null)
+                loadAllStats()
+            }
+        }, function (xhr) {
+            showToast('Failed to load version history: ' + xhrError(xhr), 'danger')
+        })
+    }
+
+    function openHistory() {
+        hist.open = true
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('historyModal')).show()
+        renderHistoryList()
+        selectEntry(hist.entries.length ? hist.entries[0].id : null)
+        loadHistory()
+    }
+
+    function entryById(id) {
+        for (var i = 0; i < hist.entries.length; i++) if (hist.entries[i].id === id) return i
+        return -1
+    }
+
+    function entryContent(entry) {
+        if (entry.live) return Promise.resolve(savedContent)
+        if (hist.contents[entry.id] !== undefined) return Promise.resolve(hist.contents[entry.id])
+        var url = '/admin/api/templates/version/' + encodeURIComponent(templateName) + '/' + entry.ts
+        return Promise.resolve($.getJSON(url)).then(function (data) {
+            hist.contents[entry.id] = data.content
+            return data.content
+        }, function (xhr) {
+            throw xhrError(xhr, 'Failed to load version')
+        })
+    }
+
+    // olderContent resolves to the content the entry replaced, or null for
+    // the oldest one kept.
+    function olderContent(entry) {
+        var older = hist.entries[entryById(entry.id) + 1]
+        return older ? entryContent(older) : Promise.resolve(null)
+    }
+
+    function entryTitle(entry) {
+        return entry.from ? fmtDate(entry.from) : 'Before ' + fmtDate(entry.until)
+    }
+
+    function renderHistoryList() {
+        var list = $('#history-list').empty()
+        if (!hist.entries.length) {
+            list.append('<div class="empty-state"><i class="fas fa-history"></i>No saved versions yet.</div>')
+            return
+        }
+        hist.entries.forEach(function (entry, i) {
+            var older = hist.entries[i + 1]
+            var item = $('<button type="button" class="history-item" role="option"></button>').attr('data-id', entry.id)
+            var head = $('<div class="d-flex align-items-center justify-content-between gap-2"></div>')
+            head.append($('<span class="history-item-title"></span>').text(entryTitle(entry)))
+            if (entry.live) head.append('<span class="status status-success">Live</span>')
+            var meta = $('<div class="history-item-meta"></div>')
+            meta.append($('<span></span>').text(entry.live ? 'Saved ' + relTime(entry.from) : 'Replaced ' + relTime(entry.until)))
+            meta.append($('<span></span>').text(formatBytes(entry.size) + (older ? ' (' + fmtSizeDelta(entry.size - older.size) + ')' : '')))
+            meta.append($('<span class="history-stat"></span>').attr('data-stat', entry.id))
+            item.append(head, meta)
+            list.append(item)
+            paintStat(entry.id)
+        })
+        $('#history-list .history-item[data-id="' + hist.selected + '"]').addClass('active').attr('aria-selected', 'true')
+    }
+
+    function paintStat(id) {
+        var el = $('#history-list [data-stat="' + id + '"]')
+        var st = hist.stats[id]
+        if (!st) return el.empty()
+        if (st.oldest) return el.html('<span class="text-body-tertiary">oldest kept</span>')
+        el.html('<span class="text-add">+' + st.added + '</span> <span class="text-del">−' + st.removed + '</span>')
+    }
+
+    // loadAllStats fetches the versions a few at a time and fills in each
+    // one's added/removed line counts.
+    function loadAllStats() {
+        var queue = hist.entries.filter(function (e) { return !hist.stats[e.id] })
+        var worker = function () {
+            var entry = queue.shift()
+            if (!entry) return Promise.resolve()
+            return Promise.all([entryContent(entry), olderContent(entry)]).then(function (pair) {
+                hist.stats[entry.id] = pair[1] === null ? { oldest: true } : diffStats(pair[1], pair[0])
+                paintStat(entry.id)
+            }, function () {}).then(worker)
+        }
+        for (var i = 0; i < 4; i++) worker()
+    }
+
+    function selectEntry(id) {
+        disarmDelete()
+        hist.selected = id
+        $('#history-list .history-item').removeClass('active').attr('aria-selected', 'false')
+        $('#history-list .history-item[data-id="' + id + '"]').addClass('active').attr('aria-selected', 'true')
+
+        var idx = entryById(id)
+        $('#history-detail').toggleClass('d-none', idx < 0)
+        if (idx < 0) return
+        var entry = hist.entries[idx]
+
+        $('#hd-title').text(entryTitle(entry))
+        var meta = []
+        if (entry.from) meta.push('Saved ' + fmtDate(entry.from))
+        meta.push(entry.live ? 'live now' : 'replaced ' + fmtDate(entry.until) + ' (' + relTime(entry.until) + ')')
+        meta.push(formatBytes(entry.size))
+        $('#hd-meta').text(meta.join(' · '))
+        $('#hd-badge').toggleClass('d-none', !entry.live)
+        $('#hd-delete').toggleClass('d-none', !!entry.live)
+        $('#hd-restore').html(entry.live
+            ? '<i class="fas fa-undo"></i> Revert editor to this'
+            : '<i class="fas fa-reply"></i> Load into editor')
+        renderView()
+    }
+
+    function renderView() {
+        var idx = entryById(hist.selected)
+        if (idx < 0) return
+        var entry = hist.entries[idx]
+        var seq = ++hist.seq
+        var view = $('#hd-view')
+        var stats = $('#hd-stats').empty()
+        var legend = $('#hd-legend').empty()
+        view.html('<div class="empty-state"><i class="fas fa-spinner fa-spin"></i>Loading…</div>')
+
+        Promise.all([entryContent(entry), olderContent(entry)]).then(function (pair) {
+            if (seq !== hist.seq) return
+            var content = pair[0], older = pair[1]
+            var editor = contentEditor.getValue()
+            $('#hd-restore').prop('disabled', content === editor)
+
+            var showDiff = function (from, to, legendHtml, sameText) {
+                if (from === to) {
+                    view.html('<div class="empty-state"><i class="fas fa-equals"></i>' + escapeHtml(sameText) + '</div>')
+                    return
                 }
-            },
-            error: function() {
-                $('#version-select, #version-select-mobile').prop('disabled', true)
+                var d = renderDiff(from, to)
+                view.html(d.html)
+                stats.html('<span class="text-add">+' + d.added + '</span> <span class="text-del">−' + d.removed + '</span> lines')
+                legend.html(legendHtml)
             }
+
+            switch (hist.view) {
+                case 'changes':
+                    if (older === null) {
+                        view.html('<div class="history-note"><i class="fas fa-info-circle me-1"></i>This is the oldest version kept, so there is nothing to compare it with. Its full text:</div>' + renderDiff(content, content, { full: true }).html)
+                        return
+                    }
+                    showDiff(older, content,
+                        '<span class="text-del">−</span> before this save · <span class="text-add">+</span> this save',
+                        'This save changed nothing.')
+                    break
+                case 'editor':
+                    showDiff(editor, content,
+                        '<span class="text-del">−</span> editor now · <span class="text-add">+</span> this version',
+                        'The editor holds exactly this version.')
+                    break
+                case 'full':
+                    view.html(renderDiff(content, content, { full: true }).html)
+                    break
+                case 'preview':
+                    renderVersionPreview(entry, content, seq)
+                    break
+            }
+        }, function (err) {
+            if (seq !== hist.seq) return
+            view.html($('<div class="history-note text-danger"></div>').text(String(err)))
         })
     }
 
-    function loadVersion(timestamp) {
-        if (!timestamp || !templateName) return
+    function renderVersionPreview(entry, content, seq) {
+        var view = $('#hd-view')
+        var testData = testDataEditor.getValue()
+        var context
+        try {
+            context = JSON.parse(testData)
+        } catch (e) {
+            view.html('<div class="history-note">The test data in the editor is not valid JSON, so this version cannot be previewed.</div>')
+            return
+        }
+        view.html('<div class="history-note">Rendered with the test data in the editor.</div><div class="preview-frame" id="hd-preview"><span class="preview-message"><i class="fas fa-spinner fa-spin me-1"></i>Rendering…</span></div>')
+        var key = entry.id + '\n' + testData
+        var cached = hist.previews[key]
+        var render = cached || requestPreview(content, context)
+        hist.previews = {}
+        hist.previews[key] = render
+        render.then(function (img) {
+            if (seq !== hist.seq) return
+            showPreviewImage($('#hd-preview'), img)
+        }, function (err) {
+            delete hist.previews[key]
+            if (seq !== hist.seq) return
+            $('#hd-preview').empty().append($('<pre class="preview-message is-error"></pre>').text('Failed to render this version:\n' + err))
+        })
+    }
+
+    function restoreSelected() {
+        var idx = entryById(hist.selected)
+        if (idx < 0) return
+        var entry = hist.entries[idx]
+        entryContent(entry).then(function (content) {
+            contentEditor.setValue(content, -1)
+            bootstrap.Modal.getInstance(document.getElementById('historyModal')).hide()
+            contentEditor.focus()
+            showToast(entry.live
+                ? 'Editor reverted to the saved template. Ctrl+Z brings your changes back.'
+                : 'Version from ' + entryTitle(entry) + ' loaded into the editor. Save to make it live; Ctrl+Z undoes it.', 'info')
+        }, function (err) {
+            showToast('Failed to load version: ' + err, 'danger')
+        })
+    }
+
+    // Deleting asks for a second click instead of a dialog: a second modal
+    // on top of this one is not something Bootstrap supports.
+    function deleteSelected() {
+        var idx = entryById(hist.selected)
+        if (idx < 0 || hist.entries[idx].live) return
+        var entry = hist.entries[idx]
+        var btn = $('#hd-delete')
+        if (hist.deleteArmed !== entry.id) {
+            disarmDelete()
+            hist.deleteArmed = entry.id
+            btn.removeClass('btn-danger-soft').addClass('btn-danger').html('<i class="fas fa-trash"></i> Click again to delete')
+            hist.disarmTimer = setTimeout(disarmDelete, 4000)
+            return
+        }
+        disarmDelete()
+        setBusy(btn, true)
         $.ajax({
-            type: "GET",
-            url: "/admin/api/templates/version/" + encodeURIComponent(templateName) + "/" + timestamp,
-            success: function(data) {
-                const editors = getActiveEditors()
-                editors.content.setValue(data.content, -1)
-                contentEditor.setValue(data.content, -1)
-                contentEditorMobile.setValue(data.content, -1)
-                showToast('Loaded version from ' + formatTimestamp(timestamp), 'success')
+            type: 'DELETE',
+            url: '/admin/api/templates/version/' + encodeURIComponent(templateName) + '/' + entry.ts,
+            success: function () {
+                var next = hist.entries[idx + 1] || hist.entries[idx - 1]
+                delete hist.contents[entry.id]
+                // The neighbours' diffs were against the deleted copy.
+                hist.stats = {}
+                hist.selected = next ? next.id : null
+                showToast('Version deleted', 'success')
+                loadHistory()
             },
-            error: function(data, error, errorText) {
-                showToast('Failed to load version: ' + (data.responseJSON ? data.responseJSON.reason : errorText), 'danger')
-            }
+            error: function (xhr, status, text) {
+                showToast('Failed to delete version: ' + xhrError(xhr, text), 'danger')
+            },
+            complete: function () { setBusy(btn, false) }
         })
-        // Reset select
-        $('#version-select, #version-select-mobile').val('')
     }
 
+    function disarmDelete() {
+        clearTimeout(hist.disarmTimer)
+        hist.deleteArmed = null
+        $('#hd-delete').removeClass('btn-danger').addClass('btn-danger-soft').html('<i class="fas fa-trash"></i> Delete')
+    }
 </script>
 {{end}}
 
 {{define "content"}}
-<textarea id="server-test-data" style="display:none">{{.TestData}}</textarea>
-<div>
-    <div class="page-header">
-        <div>
-            <h1>{{.PageName}}</h1>
-            <p class="page-subtitle">Edit the Jet template and check it against test data in a live preview.</p>
-        </div>
-        <div class="page-actions">
-            <a class="btn btn-outline-secondary" href="/admin/templates"><i class="fas fa-arrow-left"></i> Templates</a>
+<textarea id="server-test-data" hidden>{{.TestData}}</textarea>
+<div class="page-header">
+    <div class="min-w-0">
+        <h1 class="text-break">{{.PageName}}</h1>
+        <p class="page-subtitle">Edit the Jet template and check it against test data in a live preview.</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-outline-secondary" href="/admin/templates"><i class="fas fa-arrow-left"></i> Templates</a>
+        {{if .TemplateName}}
+        <button type="button" class="btn btn-outline-secondary" onclick="openHistory()">
+            <i class="fas fa-history"></i> History <span id="history-count" class="badge text-bg-secondary ms-1 d-none"></span>
+        </button>
+        {{end}}
+        <button type="button" id="save-btn" class="btn btn-primary" onclick="saveTemplate()" title="Save (Ctrl+S)" disabled><i class="fas fa-save"></i> Save</button>
+    </div>
+</div>
+
+<div class="tpl-layout">
+    <div class="tpl-main">
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title"><i class="fas fa-file-code"></i> Template</h2>
+                <div class="d-flex align-items-center gap-2">
+                    <span id="save-state" class="status"></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#syntaxModal"><i class="fas fa-book"></i> Syntax</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="mb-3">
+                    <label class="form-label" for="name">Name</label>
+                    <input id="name" maxlength="50" type="text" class="form-control" value="{{.TemplateName}}" required autocomplete="off" spellcheck="false" placeholder="e.g. pokemon">
+                    <div class="form-text">Requested as <code id="name-url"></code></div>
+                </div>
+                <div id="content" class="code-editor">{{.TemplateContent}}</div>
+            </div>
         </div>
     </div>
-    <div>
-        <form onsubmit="return saveTemplate()">
-            <!-- Desktop Layout -->
-            <div class="row desktop-layout">
-                <div class="col">
-                    <div class="mb-3">
-                        <label class="form-label">Template Name</label>
-                        <input id="name" maxlength="50" type="text" class="form-control" name="name" value="{{.TemplateName}}" required>
-                    </div>
-                    <div class="mb-3">
-                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
-                            <div class="d-flex align-items-center gap-2">
-                                <span>Template Content</span>
-                                <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#syntaxModal"><i class="fas fa-code"></i> Syntax</button>
-                            </div>
-                            <div class="d-flex align-items-center gap-2">
-                                <select id="version-select" class="form-select form-select-sm" style="width: auto;" onchange="loadVersion(this.value)" disabled>
-                                    <option value="">-- Previous Versions --</option>
-                                </select>
-                                <button id="submit" type="submit" class="btn btn-primary btn-sm">Save Template</button>
-                            </div>
-                        </div>
-                        <div id="content" class="form-control" name="content">{{.TemplateContent}}</div>
-                        <div class="d-flex justify-content-end mt-1">
-                            <button type="submit" class="btn btn-primary btn-sm">Save Template</button>
-                        </div>
-                    </div>
+    <div class="tpl-side">
+        <div class="card tpl-card-preview">
+            <div class="card-header">
+                <h2 class="card-title"><i class="fas fa-image"></i> Preview</h2>
+                <div class="d-flex align-items-center gap-2">
+                    <span id="preview-size" class="card-hint"></span>
+                    <span id="preview-state" class="status">Waiting for input</span>
                 </div>
-                <div class="col">
-                    <div class="mb-3">
-                        <div class="d-flex justify-content-between align-items-center mb-1">
-                            <span>Test Data</span>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="saveTestData()">Save Test Data</button>
+            </div>
+            <div class="card-body">
+                <div id="preview" class="preview-frame"></div>
+            </div>
+        </div>
+        <div class="card tpl-card-testdata">
+            <div class="card-header">
+                <h2 class="card-title"><i class="fas fa-vial"></i> Test data</h2>
+                <div class="d-flex align-items-center gap-2">
+                    <span id="testdata-state" class="status status-warning d-none">Unsaved</span>
+                    <button type="button" class="btn btn-sm btn-ghost" onclick="formatTestData()" title="Pretty-print the JSON"><i class="fas fa-align-left"></i> Format</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="saveTestData(this)"><i class="fas fa-save"></i> Save test data</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <div id="test-data" class="code-editor"></div>
+                <div class="form-text">A webhook payload as JSON. Saved test data is kept with the template; it is not used for real requests.</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Version History Modal -->
+<div class="modal fade" id="historyModal" tabindex="-1" aria-labelledby="historyModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-fullscreen-lg-down modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <h5 class="modal-title" id="historyModalLabel"><i class="fas fa-history me-1"></i> Version history</h5>
+                    <div class="card-hint">Every save keeps the version it replaces. The newest 100 are kept.</div>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-0 history-body">
+                <div class="history-layout">
+                    <div id="history-list" class="history-list" role="listbox" aria-label="Versions"></div>
+                    <div id="history-detail" class="history-detail d-none">
+                        <div class="history-detail-head">
+                            <div class="min-w-0">
+                                <div class="d-flex align-items-center gap-2">
+                                    <span id="hd-title" class="fw-semibold"></span>
+                                    <span id="hd-badge" class="status status-success d-none">Live</span>
+                                </div>
+                                <div id="hd-meta" class="small text-body-secondary"></div>
+                            </div>
+                            <div class="d-flex gap-2">
+                                <button type="button" id="hd-delete" class="btn btn-sm btn-danger-soft" onclick="deleteSelected()"><i class="fas fa-trash"></i> Delete</button>
+                                <button type="button" id="hd-restore" class="btn btn-sm btn-primary" onclick="restoreSelected()"><i class="fas fa-reply"></i> Load into editor</button>
+                            </div>
                         </div>
-                        <div id="test-data" class="form-control" name="test-data"></div>
-                    </div>
-                    <div class="mb-3">
-                        <div class="mb-2">
-                            <span>Preview</span>
-                            <span id="preview-badge" class="badge bg-secondary ms-2"><i class="fas fa-clock"></i> Waiting for input...</span>
+                        <div class="history-toolbar">
+                            <div id="history-views" class="segmented" role="radiogroup" aria-label="Show">
+                                <input type="radio" name="hview" id="hv-changes" value="changes" checked><label for="hv-changes" title="What this save changed">This save</label>
+                                <input type="radio" name="hview" id="hv-editor" value="editor"><label for="hv-editor" title="This version against what is in the editor now">vs editor</label>
+                                <input type="radio" name="hview" id="hv-full" value="full"><label for="hv-full">Full text</label>
+                                <input type="radio" name="hview" id="hv-preview" value="preview"><label for="hv-preview" title="Render this version with the test data">Preview</label>
+                            </div>
+                            <div class="d-flex align-items-center gap-3">
+                                <span id="hd-legend" class="history-legend"></span>
+                                <span id="hd-stats" class="history-stat small"></span>
+                            </div>
                         </div>
-                        <div id="preview-container">
-                            <img id="preview" style="display: none" class="form-control">
-                            <textarea id="preview-error" rows="1" class="form-control" name="content" readonly>Enter Test Data to show preview!</textarea>
-                        </div>
+                        <div id="hd-view" class="history-view"></div>
                     </div>
                 </div>
             </div>
-            <!-- Mobile Layout -->
-            <div class="mobile-layout">
-                <div class="mb-3">
-                    <label class="form-label">Template Name</label>
-                    <input id="name-mobile" maxlength="50" type="text" class="form-control" name="name" value="{{.TemplateName}}" required>
-                </div>
-                <div class="mb-3">
-                    <div class="mb-2">
-                        <span>Preview</span>
-                        <span id="preview-badge-mobile" class="badge bg-secondary ms-2"><i class="fas fa-clock"></i> Waiting for input...</span>
-                    </div>
-                    <div id="preview-container-mobile">
-                        <img id="preview-mobile" style="display: none" class="form-control">
-                        <textarea id="preview-error-mobile" rows="1" class="form-control" readonly>Enter Test Data to show preview!</textarea>
-                    </div>
-                </div>
-                <div class="mb-3">
-                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
-                        <div class="d-flex align-items-center gap-2">
-                            <span>Template Content</span>
-                            <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#syntaxModal"><i class="fas fa-code"></i> Syntax</button>
-                        </div>
-                        <div class="d-flex align-items-center gap-2">
-                            <select id="version-select-mobile" class="form-select form-select-sm" style="width: auto;" onchange="loadVersion(this.value)" disabled>
-                                <option value="">-- Previous Versions --</option>
-                            </select>
-                            <button type="submit" class="btn btn-primary btn-sm">Save Template</button>
-                        </div>
-                    </div>
-                    <div id="content-mobile" class="form-control">{{.TemplateContent}}</div>
-                    <div class="d-flex justify-content-end mb-3">
-                        <button type="submit" class="btn btn-primary">Save Template</button>
-                    </div>
-                </div>
-                <div class="mb-3">
-                    <div class="d-flex justify-content-between align-items-center mb-1">
-                        <span>Test Data</span>
-                        <button type="button" class="btn btn-secondary btn-sm" onclick="saveTestData()">Save Test Data</button>
-                    </div>
-                    <div id="test-data-mobile" class="form-control"></div>
-                </div>
-            </div>
-        </form>
+        </div>
     </div>
 </div>
 
