@@ -476,6 +476,7 @@ func main() {
 				r.Delete("/templates/delete/{name}", templatesHandler.Delete)
 				r.Get("/templates/versions/{name}", templatesHandler.GetVersions)
 				r.Get("/templates/version/{name}/{timestamp}", templatesHandler.GetVersionContent)
+				r.Delete("/templates/version/{name}/{timestamp}", templatesHandler.DeleteVersion)
 
 				// Convert
 				r.Post("/convert/leaf-to-jet", convertHandler.LeafToJet)

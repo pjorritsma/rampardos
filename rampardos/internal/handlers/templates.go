@@ -3,11 +3,13 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/lenisko/rampardos/internal/models"
@@ -118,8 +120,28 @@ func (h *TemplatesHandler) Save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.TrimSpace(req.Template) == "" {
+		http.Error(w, "Template is empty", http.StatusBadRequest)
+		return
+	}
+	// A template that does not parse would fail every request that uses
+	// it, so it is refused here rather than saved.
+	if services.GlobalJetRenderer != nil {
+		if err := services.GlobalJetRenderer.Validate(req.Template); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
 	if err := h.templatesController.SaveTemplate(req.Name, req.OldName, req.Template); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		switch {
+		case errors.Is(err, services.ErrTemplateExists):
+			http.Error(w, fmt.Sprintf("A template named %q already exists", req.Name), http.StatusConflict)
+		case errors.Is(err, services.ErrInvalidTemplateName):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 		return
 	}
 
@@ -189,14 +211,18 @@ func (h *TemplatesHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	versions, err := h.templatesController.GetTemplateVersions(name)
+	history, err := h.templatesController.GetTemplateHistory(name)
 	if err != nil {
+		if errors.Is(err, services.ErrInvalidTemplateName) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(versions)
+	json.NewEncoder(w).Encode(history)
 }
 
 // GetVersionContent handles GET /admin/api/templates/version/:name/:timestamp
@@ -226,4 +252,27 @@ func (h *TemplatesHandler) GetVersionContent(w http.ResponseWriter, r *http.Requ
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"content": content})
+}
+
+// DeleteVersion handles DELETE /admin/api/templates/version/:name/:timestamp
+func (h *TemplatesHandler) DeleteVersion(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	timestamp, err := strconv.ParseInt(chi.URLParam(r, "timestamp"), 10, 64)
+	if name == "" || err != nil {
+		http.Error(w, "Invalid template name or version", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.templatesController.DeleteTemplateVersion(name, timestamp); err != nil {
+		switch {
+		case os.IsNotExist(err):
+			http.Error(w, "Version not found", http.StatusNotFound)
+		case errors.Is(err, services.ErrInvalidTemplateName):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }

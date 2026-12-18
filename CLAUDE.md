@@ -606,6 +606,21 @@ visible in the code.
   it is deliberately not behind this policy: an operator may well pull
   an mbtiles from a host inside their network.
 
+## Template versions
+
+- A save keeps the content it replaces as `<name>.json.<unix>`, where
+  the number is when that save ran: the time the copy was *replaced*,
+  not when it was written. The editor's history derives a copy's save
+  time from the next-older copy's number (the save that wrote it), and
+  the live file's from its mtime. Keep one copy per content-changing
+  save, named that way, or the history labels go wrong. An unchanged
+  save keeps no copy; two saves in one second take the next free
+  number rather than overwrite.
+- A rename moves the copies and the test data along, and a new or
+  renamed template may not replace an existing one (409): the editor
+  used to overwrite silently. The newest `maxTemplateVersions` (100)
+  are kept.
+
 ## Public API: TileJSON and CORS
 
 - TileJSON is `/tile/{file}` with a `.json` suffix check, not

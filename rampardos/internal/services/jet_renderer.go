@@ -229,6 +229,15 @@ func (jr *JetRenderer) Render(templateName string, context map[string]any) (stri
 	return buf.String(), nil
 }
 
+// Validate parses a template without running it and reports a syntax
+// error the way a render would.
+func (jr *JetRenderer) Validate(templateContent string) error {
+	if _, err := jr.set.Parse("_validate_", templateContent); err != nil {
+		return fmt.Errorf("failed to parse template: %w", err)
+	}
+	return nil
+}
+
 // RenderString renders a template string directly (for preview)
 func (jr *JetRenderer) RenderString(templateContent string, context map[string]any) (string, error) {
 	// Create a temporary template
