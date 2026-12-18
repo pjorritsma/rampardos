@@ -10,6 +10,7 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -336,6 +337,13 @@ func drawMarkerNRGBA(canvas *image.NRGBA, staticMap models.StaticMap, marker mod
 		var err error
 		markerImg, err = loadMarkerImage(markerPath)
 		if err != nil {
+			// A URL marker that is missing failed to download, and
+			// downloadMarkers has warned about that already. A missing
+			// local marker (a name under Markers/) or a file that does
+			// not decode is news.
+			if !errors.Is(err, fs.ErrNotExist) || !isRemoteMarker(marker) {
+				services.WarnMarkerFailure(marker.URL, err)
+			}
 			return
 		}
 		if targetWidth > 0 && targetHeight > 0 {
