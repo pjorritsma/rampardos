@@ -5,15 +5,19 @@ wil overstappen op het image dat uit deze fork wordt gebouwd
 (`ghcr.io/pjorritsma/rampardos`). Het voorbeeld is een opstelling met
 BunkerWeb en Cloudflare ervoor, en Poracle op hetzelfde Docker-netwerk.
 
-Alles hieronder beschrijft image **`90472a5`** (de stand van `develop`
-op 14 december 2026). Zie [Bijwerken](#bijwerken) voor latere versies.
+Alles hieronder beschrijft image **`05473d1`** (de stand van `develop`
+op 18 december 2026). Zie [Bijwerken](#bijwerken) voor latere versies.
 
 ## Kort
 
 - De overstap is één regel: `image:`. De mappen `Cache`, `Templates`,
   `TileServer` en `Markers` werken ongewijzigd.
-- Vier gedragsverschillen vragen een regel in je compose: CORS, de
-  renderlimiet, `/metrics` en marker-URL's naar interne hosts.
+- Drie gedragsverschillen vragen een regel in je compose: CORS,
+  `/metrics` en marker-URL's naar interne hosts.
+- Nieuw zijn limieten per client op renders en tiles. Poracle op het
+  Docker-netwerk valt er standaard buiten. Controleer na de uitrol wel
+  of rampardos het adres van je bezoekers goed ziet, zie
+  [Limieten en client-adressen](#limieten-en-client-adressen).
 - Terugdraaien is dezelfde regel terugzetten.
 - De mappen moeten van je `PUID:PGID` zijn, ook de submappen onder
   `Cache`. Zie [Vooraf: rechten op de mappen](#vooraf-rechten-op-de-mappen).
@@ -25,7 +29,7 @@ op 14 december 2026). Zie [Bijwerken](#bijwerken) voor latere versies.
 
 | Tag | Wat het is |
 |---|---|
-| `ghcr.io/pjorritsma/rampardos:90472a5` | Vaste versie. Verandert nooit. |
+| `ghcr.io/pjorritsma/rampardos:05473d1` | Vaste versie. Verandert nooit. |
 | `ghcr.io/pjorritsma/rampardos:develop` | Schuift mee met elke push naar `develop`. |
 | `ghcr.io/pjorritsma/rampardos:latest` | Bestaat niet. `latest` wordt alleen vanaf `master` gebouwd. |
 
@@ -54,13 +58,16 @@ op 14 december 2026). Zie [Bijwerken](#bijwerken) voor latere versies.
 |---|---|---|---|
 | Renderer | Node-workers met Xvfb | In het Go-proces zelf, zonder Node of Xvfb | Niets. |
 | CORS | Geen | Zet standaard `Access-Control-Allow-Origin: *` op `/tile`, TileJSON en `/styles` | Zet het op één plek, zie [CORS](#cors). |
-| Renderlimiet | Geen | Per IP op `/staticmap` en `/multistaticmap`: 60 renders per minuut, burst 20, daarna een 429 | Zie [Renderlimiet](#renderlimiet). |
+| Renderlimiet | Geen | Per client op `/staticmap` en `/multistaticmap`: 60 renders per minuut, burst 20, daarna een 429. Clients op privé-adressen zijn vrijgesteld | Niets voor Poracle op het Docker-netwerk. Zie [Limieten en client-adressen](#limieten-en-client-adressen). |
+| Tile-limiet | Geen | Per client op `/tile`: 600 tiles per minuut, burst 200, daarna een 429. Zelfde vrijstelling | Na de uitrol het client-adres controleren, zie dezelfde paragraaf. |
+| Client-adres | Uit `X-Forwarded-For`, `X-Real-IP` of `True-Client-IP`, van wie dan ook | Alleen uit `X-Forwarded-For`, en alleen van een proxy in `TRUSTED_PROXIES` (standaard loopback en privé-adressen) | Meestal niets, zie dezelfde paragraaf. |
 | `/metrics` | Open | Dicht (404) zonder `METRICS_TOKEN` | Alleen bij Prometheus: token zetten en als bearer token meesturen. |
-| Marker-URL's | Alles toegestaan | Privé-, loopback- en link-local-adressen worden geweigerd | Alleen bij markers van een interne host: hostnaam in `ASSET_ALLOWED_HOSTS`. |
+| Marker-URL's | Alles toegestaan | Adressen die niet publiek bereikbaar zijn (privé, loopback, link-local en dergelijke) worden geweigerd. Een marker is hooguit 16 MiB en 4096×4096 pixels | Alleen bij markers van een interne host: hostnaam in `ASSET_ALLOWED_HOSTS`. |
+| Externe stijlen | Alles toegestaan | De tile-server uit de URL van de stijl blijft bereikbaar, ook op een intern adres | Niets. |
 | Admin-login | Browserpop-up (Basic auth) | Inlogformulier op `/admin/login`, sessie van 12 uur | Niets. Basic auth werkt nog voor scripts. Een herstart logt iedereen uit. |
 | Invoer op `/tile` | Niet gecontroleerd | Scale boven 4, zoom buiten 0–22, x/y buiten het raster en onbekende formaten geven een 400 | Niets, tenzij een client zulke verzoeken stuurt. |
 | Geheugen | — | Het image zet `GOMEMLIMIT=1GiB` en `MALLOC_ARENA_MAX=64` | Niets. Verhoog `GOMEMLIMIT` alleen als je de cache-budgetten flink verhoogt. |
-| Vervallen variabelen | `RENDERER_WORKER_LIFETIME`, `RENDERER_BACKEND`, `RENDERER_NODE_BINARY`, `RENDERER_WORKER_SCRIPT` | Worden genegeerd | Mag je uit je compose halen. |
+| Vervallen variabelen | `RENDERER_WORKER_LIFETIME`, `RENDERER_BACKEND`, `RENDERER_NODE_BINARY`, `RENDERER_WORKER_SCRIPT`, `HTTP_TIMEOUT_SECONDS` | Worden genegeerd | Mag je uit je compose halen. |
 
 Nieuw en zonder actie bruikbaar: TileJSON op `/tile/{style}.json`,
 `?tileSize=256` op `/tile` voor 256-px clients (Leaflet, OpenLayers), en
@@ -81,35 +88,76 @@ een tweede naast zet, is niet nagegaan; een dubbele header
 Draai je zonder BunkerWeb en heb je juist een CORS-fout, zie dan
 [cors-eigen-image-uitrollen.md](cors-eigen-image-uitrollen.md).
 
-### Renderlimiet
+### Limieten en client-adressen
 
-De limiet telt per IP-adres, en alleen renders die echt gedraaid
-hebben: een cache-hit of een 304 kost niets.
+Er zijn twee limieten, elk met een eigen budget per client:
 
-- Poracle bereikt rampardos via het Docker-netwerk en is dus één
-  IP-adres. Vrijwel elk verzoek van Poracle is een echte render, dus bij
-  drukte loopt het tegen de 60 per minuut aan en krijgt het 429's.
-- `RENDER_RATE_PER_MINUTE: "0"` zet de limiet uit. Dat is in deze
-  opstelling de eenvoudigste keuze, omdat BunkerWeb alleen `/tile/` en
-  `/staticmap/pregenerated/` naar buiten doorgeeft.
-- Let op de gepubliceerde poort (`9002:9000`). Die geeft toegang tot
-  alles, ook `/staticmap` en `/admin`. Met de limiet uit is er geen rem
-  op wie die poort bereikt. Is de poort van buiten bereikbaar, bind hem
-  dan aan `127.0.0.1` (`"127.0.0.1:9002:9000"`), of laat de limiet aan
-  met een hogere waarde.
+| Limiet | Routes | Standaard | Uitzetten |
+|---|---|---|---|
+| Render | `/staticmap`, `/multistaticmap` | 60 per minuut, burst 20 | `RENDER_RATE_PER_MINUTE=0` |
+| Tile | `/tile/...` | 600 per minuut, burst 200 | `TILE_RATE_PER_MINUTE=0` |
+
+- **Alleen echt werk telt.** Een tile of kaart uit de cache, een 304 en
+  een geweigerde parameter kosten niets. Het ophalen van een
+  `pregenerated`-afbeelding ook niet.
+- **De burst is ook het aantal gelijktijdige verzoeken** dat één client
+  open mag hebben.
+- **Een client is een IPv4-adres of een IPv6-/64.** Daarboven volgt een
+  429 met een `Retry-After`-header.
+- **Privé-adressen zijn vrijgesteld** (`RENDER_RATE_EXEMPT`, standaard
+  loopback en de privé-reeksen). Poracle bereikt rampardos via het
+  Docker-netwerk en valt daar dus onder: het wordt niet beperkt en je
+  hoeft er niets voor in te stellen. Bereikt je Poracle de server vanaf
+  een publiek adres, zet dat adres dan in `RENDER_RATE_EXEMPT`.
+
+**Welk adres ziet rampardos?** Een verzoek dat via BunkerWeb
+binnenkomt, heeft als afzender het adres van BunkerWeb. Dat is een
+privé-adres en staat dus standaard in `TRUSTED_PROXIES`; rampardos
+leest dan het adres van de bezoeker uit `X-Forwarded-For`, van rechts
+naar links, tot het eerste adres dat zelf geen vertrouwde proxy is.
+
+Met `bunkerweb.USE_REAL_IP` en `CF-Connecting-IP` hoort BunkerWeb het
+echte bezoekersadres achteraan die header te zetten, en dan werkt de
+standaard. Of het dat in jouw opstelling doet, is niet nagegaan:
+controleer het na de uitrol (zie [Controleren](#controleren), stap 5).
+Er zijn drie mogelijke uitkomsten:
+
+| `remote=` in de log is | Betekenis | Wat te doen |
+|---|---|---|
+| het adres van de bezoeker | Goed. Elke bezoeker heeft een eigen budget. | Niets. |
+| een adres van Cloudflare | Alle bezoekers achter dezelfde Cloudflare-server delen één budget en krijgen bij drukte 429's. | Voeg de Cloudflare-reeksen toe aan `TRUSTED_PROXIES`. |
+| een privé-adres (BunkerWeb) | BunkerWeb stuurt geen `X-Forwarded-For`. Alle bezoekers zijn vrijgesteld; de limiet doet niets. | Geen haast. Laat BunkerWeb de header zetten als je de limiet wilt. |
+
+`TRUSTED_PROXIES` invullen vervangt de standaard, dus neem de
+privé-reeksen mee en zet de reeksen van
+`https://www.cloudflare.com/ips/` erachter:
+
+```env
+TRUSTED_PROXIES=127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,<cloudflare-reeksen>
+```
+
+Een typfout in deze lijst of in `RENDER_RATE_EXEMPT` stopt de server
+bij het opstarten, met `Invalid TRUSTED_PROXIES` of
+`Invalid RENDER_RATE_EXEMPT` in de log.
+
+**De gepubliceerde poort (`9002:9000`).** Die geeft toegang tot alles,
+ook `/staticmap` en `/admin`. Wie de poort vanaf internet bereikt, valt
+onder de limieten; wie vanaf de server zelf of het lokale netwerk komt,
+is vrijgesteld. Heb je de poort alleen lokaal nodig, bind hem dan aan
+`127.0.0.1` (`"127.0.0.1:9002:9000"`).
 
 ## De compose
 
 Vervang `tiles.example.com` en het e-mailadres door je eigen waarden.
 Ten opzichte van de oude compose zijn alleen de `image:`-regel en de
-vier variabelen onder "Nieuw" anders.
+variabelen onder "Nieuw" anders.
 
 ```yaml
 services:
   rampardos:
     container_name: rampardos
     # Vaste versie van develop. Bijwerken = deze tag aanpassen.
-    image: ghcr.io/pjorritsma/rampardos:90472a5
+    image: ghcr.io/pjorritsma/rampardos:05473d1
     networks:
       bw-services:
         aliases:
@@ -154,10 +202,14 @@ services:
       # een dubbele header, en die weigert de browser.
       CORS_ALLOWED_ORIGINS: "off"
 
-      # Limiet per IP op /staticmap en /multistaticmap. Poracle komt via
-      # map-network vanaf één IP; 0 = uit. Zet in .env een getal om hem
-      # aan te zetten.
-      RENDER_RATE_PER_MINUTE: ${RENDER_RATE_PER_MINUTE:-0}
+      # Limieten per client; 0 = uit. Clients op privé-adressen (Poracle
+      # via map-network) zijn standaard vrijgesteld.
+      RENDER_RATE_PER_MINUTE: ${RENDER_RATE_PER_MINUTE:-60}
+      TILE_RATE_PER_MINUTE: ${TILE_RATE_PER_MINUTE:-600}
+
+      # Leeg = de standaard: loopback en privé-adressen.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      RENDER_RATE_EXEMPT: ${RENDER_RATE_EXEMPT:-}
 
       # Leeg = /metrics is dicht (404). Alleen invullen bij Prometheus.
       METRICS_TOKEN: ${METRICS_TOKEN:-}
@@ -220,19 +272,26 @@ Bestaande regels blijven staan. De nieuwe variabelen hebben een
 standaardwaarde; vul ze alleen in als het van toepassing is:
 
 ```env
-# Alleen bij Prometheus
-METRICS_TOKEN=een-lang-willekeurig-token
+# Alleen bij Prometheus. Maak hem lang en willekeurig:
+#   openssl rand -hex 32
+METRICS_TOKEN=
 
 # Alleen bij markers van een interne host of container
 ASSET_ALLOWED_HOSTS=iconen.intern.example.com
 
-# Alleen als je de renderlimiet aan wilt (renders per minuut per IP)
-RENDER_RATE_PER_MINUTE=600
-RENDER_RATE_BURST=100
+# Alleen als de standaard niet past (per minuut per client; 0 = uit)
+RENDER_RATE_PER_MINUTE=60
+TILE_RATE_PER_MINUTE=600
+
+# Alleen als de log een verkeerd client-adres laat zien
+TRUSTED_PROXIES=
+RENDER_RATE_EXEMPT=
 ```
 
-`RENDER_RATE_BURST` bereikt de container alleen als je er ook een regel
-voor onder `environment:` zet.
+Pogingen om het metrics-token te raden worden niet beperkt; de server
+waarschuwt bij het opstarten als het korter is dan 24 tekens.
+`RENDER_RATE_BURST` en `TILE_RATE_BURST` bereiken de container alleen
+als je er ook een regel voor onder `environment:` zet.
 
 ## Vooraf: rechten op de mappen
 
@@ -280,7 +339,10 @@ Vervang `<stijl>` door een van je stijl-ID's (te zien op `/styles`).
   kaart kunnen maken);
 - `permission denied` bij het schrijven naar `Cache` of `TileServer`
   (zie [Vooraf: rechten op de mappen](#vooraf-rechten-op-de-mappen));
-- `Render rate limiting disabled` (verwacht, met de limiet op 0);
+- `Render rate limiting enabled` en `Tile rate limiting enabled`, met
+  de vrijgestelde netwerken erachter;
+- `X-Forwarded-For is believed from these networks only`, met de
+  vertrouwde proxy's;
 - `/metrics is closed` (verwacht zonder `METRICS_TOKEN`).
 
 **2. Rendert hij?** Direct op de backend, zonder BunkerWeb:
@@ -309,7 +371,25 @@ BunkerWeb als rampardos de header zet.
 de afbeelding aankomt. In de logs van rampardos mag geen
 `Render rate limit exceeded` staan, en in die van Poracle geen 429.
 
-**5. Markers.** Ontbreken iconen op een kaart, dan verwijst de template
+**5. Klopt het client-adres?** Open de kaart in een browser, vanaf een
+verbinding buiten je eigen netwerk, en bekijk de laatste tile-verzoeken:
+
+```bash
+docker compose logs --since 5m rampardos | grep 'path=/tile/' | tail -5
+```
+
+Elke regel heeft `remote=` (het adres waar rampardos de limiet op
+telt) en, als de proxy ze doorgeeft, `x_forwarded_for=` en
+`cf_connecting_ip=`. Goed is: `remote=` is gelijk aan
+`cf_connecting_ip=`, je eigen publieke adres. Is het een adres van
+Cloudflare of een privé-adres, zie dan de tabel onder
+[Limieten en client-adressen](#limieten-en-client-adressen). Kijk ook
+of `Tile rate limit exceeded` in de log voorkomt, en voor welk adres.
+
+Twijfel je en krijgen bezoekers 429's op tiles, zet dan tijdelijk
+`TILE_RATE_PER_MINUTE=0` in `.env` en herstart.
+
+**6. Markers.** Ontbreken iconen op een kaart, dan verwijst de template
 naar een adres dat nu geweigerd wordt. Zet de hostnaam in
 `ASSET_ALLOWED_HOSTS`. Een IP-adres in de URL kan niet worden
 vrijgesteld; gebruik een hostnaam.
@@ -348,7 +428,7 @@ docker compose pull
 docker compose up -d --force-recreate rampardos
 ```
 
-De vier nieuwe variabelen negeert het oude image. De data in de volumes
+De nieuwe variabelen negeert het oude image. De data in de volumes
 blijft staan en is voor beide versies leesbaar.
 
 ## Bijwerken
@@ -358,21 +438,23 @@ blijft staan en is voor beide versies leesbaar.
   De beschikbare tags staan op
   `https://github.com/pjorritsma/rampardos/pkgs/container/rampardos`.
 - **Lees bij elke nieuwe versie de tabel "Configuration" in de
-  README.** Standaardwaarden kunnen wijzigen. In de maak, en nog in geen
-  image: een instelling die clients op privé-adressen (zoals Poracle op
-  het Docker-netwerk) vrijstelt van de renderlimiet, en een lijst met
-  vertrouwde proxy's voor het bepalen van het client-adres. Zodra dat in
-  een image zit, is `RENDER_RATE_PER_MINUTE: "0"` hierboven niet meer
-  nodig.
+  README.** Standaardwaarden kunnen wijzigen: tussen `90472a5` en
+  `05473d1` kwamen de vrijstelling voor privé-adressen, de tile-limiet
+  en `TRUSTED_PROXIES` erbij.
+- **Kom je van `90472a5`** met `RENDER_RATE_PER_MINUTE: "0"` in je
+  compose: die regel kan terug naar de standaard, want Poracle is nu
+  vrijgesteld. Loop daarna stap 5 onder [Controleren](#controleren) na.
 - **Wijzigingen van lenisko komen niet vanzelf binnen.** Die moeten
   eerst in `develop` van deze fork gemerged en gebouwd worden.
 
 ## Wat getest is
 
-Image `90472a5` is op 18 december 2026 lokaal gestart als gebruiker
-`1000:1000`, met de vier nieuwe variabelen uit de compose hierboven, de
-meegeleverde stijl `klokantech-basic` en een openbare voorbeeld-dataset
-(Zürich). De mappen waren van gebruiker 1000, `Cache` was leeg.
+Image `05473d1` is op 18 december 2026 lokaal gestart als gebruiker
+`1000:1000`, met de nieuwe variabelen uit de compose hierboven op hun
+standaardwaarde, de meegeleverde stijl `klokantech-basic` en een
+openbare voorbeeld-dataset (Zürich). De mappen waren van gebruiker
+1000, `Cache` was leeg. Dezelfde test slaagde eerder die dag op
+`90472a5`.
 
 | Onderdeel | Uitslag |
 |---|---|
@@ -386,9 +468,14 @@ meegeleverde stijl `klokantech-basic` en een openbare voorbeeld-dataset
 | Scale 9 op `/tile`; `/metrics` zonder token | 400 en 404, zoals bedoeld |
 | `CORS_ALLOWED_ORIGINS=off` | Geen CORS-header |
 | Dashboard zonder login en met login | Doorverwijzing naar het inlogformulier; 200 |
+| 30 verschillende staticmaps achter elkaar vanaf een privé-adres | Alle 30 een 200: vrijgesteld |
+| Dezelfde 30 met `X-Forwarded-For` van een publiek adres, via een vertrouwde proxy | 23 keer 200, daarna 429, met `Render rate limit exceeded` voor dat adres in de log |
+| `pregenerated` ophalen door een ander publiek adres | 200 |
+| `X-Forwarded-For: bezoeker, bezoeker` (BunkerWeb met het echte adres achteraan) | `remote=` is de bezoeker |
+| `X-Forwarded-For: bezoeker, ander publiek adres` (proxy zet het adres van een CDN achteraan) | `remote=` is dat andere adres |
 
 De log bevatte geen fouten. Het geheugengebruik na deze verzoeken was
-ongeveer 350 MB.
+200 tot 350 MB.
 
 Met submappen onder `Cache` die van root waren, gaven tiles een 500 en
 mislukte `pregenerate`. Vandaar de controle onder
@@ -402,3 +489,8 @@ mislukte `pregenerate`. Vandaar de controle onder
   niet getest.
 - Of BunkerWeb een CORS-header van de backend vervangt of verdubbelt, is
   niet nagegaan. Daarom staat CORS in rampardos uit.
+- Welk adres BunkerWeb achteraan `X-Forwarded-For` zet, is niet
+  nagegaan. Daarom staat de controle van het client-adres in de
+  stappen.
+- De tile-limiet is niet tot aan de 429 getest; de renderlimiet wel, en
+  beide gebruiken dezelfde code.
