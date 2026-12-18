@@ -78,12 +78,21 @@ type renderBucket struct {
 // disables limiting, and a nil *RenderLimiter allows everything, so
 // callers need no branch of their own.
 func NewRenderLimiter(cfg RenderLimitConfig) *RenderLimiter {
-	if cfg.PerMinute <= 0 {
+	// Written so that NaN, which compares false to everything, is "off"
+	// as well: with it every bucket's arithmetic is NaN and nobody is
+	// ever admitted.
+	if !(cfg.PerMinute > 0) {
 		return nil
 	}
 	burst := cfg.Burst
-	if burst <= 0 {
+	if !(burst > 0) {
 		burst = cfg.PerMinute
+	}
+	// Admission needs one whole token, so a bucket that cannot hold one
+	// (a burst of 0.5, or a rate under 1 with no burst set) refused
+	// every request for good.
+	if burst < 1 {
+		burst = 1
 	}
 	return &RenderLimiter{
 		perMinute: cfg.PerMinute,

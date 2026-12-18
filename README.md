@@ -148,7 +148,9 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `EXPERIMENTAL_G_SAT` | Register a built-in Google Satellite external style | `true` |
 | `RENDER_RATE_PER_MINUTE` | Render work one client may cause per minute on `/staticmap` and `/multistaticmap`; `0` disables the limit. Only renders that actually ran are charged — 304s and cache hits are free. A client is an IPv4 address or an IPv6 /64 | `60` |
 | `RENDER_RATE_BURST` | How much of that budget one client may spend at once. Also the most requests it may have in flight together: each holds one unit until it is known whether it rendered | `20` |
-| `RENDER_RATE_EXEMPT` | Client networks the render limit never applies to: comma-separated CIDRs or addresses, or `off` for none. Add your poracle host here if it reaches this server from a public address | loopback and private ranges |
+| `TILE_RATE_PER_MINUTE` | The same limit for `/tile`, with its own budget; `0` disables it. Only tiles that were rendered or downloaded for the request are charged — tiles already in the cache are free | `600` |
+| `TILE_RATE_BURST` | How much of the tile budget one client may spend at once, and the most tile requests it may have in flight together | `200` |
+| `RENDER_RATE_EXEMPT` | Client networks the render and tile limits never apply to: comma-separated CIDRs or addresses, or `off` for none. Add your poracle host here if it reaches this server from a public address | loopback and private ranges |
 | `TRUSTED_PROXIES` | Networks whose `X-Forwarded-For` is believed when working out a client's address: comma-separated CIDRs or addresses, or `off` when the server is exposed directly. See [Client addresses](#client-addresses) | loopback and private ranges |
 | `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
 | `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |

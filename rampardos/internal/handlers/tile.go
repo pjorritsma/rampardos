@@ -151,7 +151,8 @@ func tileCachePath(style string, z, x, y int, scale uint8, format models.ImageFo
 // tileSize is renderer.TileSizePx or renderer.SmallTileSizePx; only
 // local styles honour the latter.
 func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) (*TileResult, error) {
-	return h.generateTile(ctx, style, z, x, y, scale, format, tileSize, true)
+	res, _, err := h.generateTile(ctx, style, z, x, y, scale, format, tileSize, true)
+	return res, err
 }
 
 // SeedTile is GenerateTile for the tile seeder: the tile lands under the
@@ -160,10 +161,15 @@ func (h *TileHandler) GenerateTile(ctx context.Context, style string, z, x, y in
 // hit ratios and drew a fake spike in the tile-generate metrics. A tile
 // already cached is still touched, so the cache cleaner keeps it.
 func (h *TileHandler) SeedTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) (*TileResult, error) {
-	return h.generateTile(ctx, style, z, x, y, scale, format, tileSize, false)
+	res, _, err := h.generateTile(ctx, style, z, x, y, scale, format, tileSize, false)
+	return res, err
 }
 
-func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int, served bool) (*TileResult, error) {
+// generateTile also reports ran: whether this call rendered or
+// downloaded the tile itself. It is false for a tile already on disk
+// and for a singleflight follower, and it is what the tile rate limit
+// charges on (TileResult.Cached is false for a follower too).
+func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int, served bool) (res *TileResult, ran bool, err error) {
 	tileSize = renderer.NormalizeTileSize(tileSize)
 	path := tileCachePath(style, z, x, y, scale, format, tileSize)
 
@@ -175,7 +181,7 @@ func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y in
 		} else {
 			h.statsController.TileSeeded(path)
 		}
-		return &TileResult{Path: path, Cached: true}, nil
+		return &TileResult{Path: path, Cached: true}, false, nil
 	}
 
 	// singleflight: only one goroutine generates a given tile at a time.
@@ -188,7 +194,7 @@ func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y in
 	// that disconnects would otherwise fail every follower waiting on
 	// the same tile (see CLAUDE.md, "Singleflight cancellation").
 	genCtx := context.WithoutCancel(ctx)
-	_, err, _ := h.sfg.Do(path, func() (any, error) {
+	_, err, _ = h.sfg.Do(path, func() (any, error) {
 		// Double-check cache inside singleflight (another request may
 		// have populated it between our outer check and acquiring the
 		// singleflight slot).
@@ -232,18 +238,21 @@ func (h *TileHandler) generateTile(ctx context.Context, style string, z, x, y in
 		}
 		return nil, fileutil.AtomicWriteFile(path, encoded, 0o644)
 	})
-	if sfSource != "" && served {
+	// The callback sets sfSource, and singleflight runs it in the
+	// leader's own call only.
+	ran = sfSource != ""
+	if ran && served {
 		services.GlobalMetrics.RecordTileGenerate(style, sfSource, time.Since(sfStart).Seconds())
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate tile %s/%d/%d/%d: %w", style, z, x, y, err)
+		return nil, ran, fmt.Errorf("failed to generate tile %s/%d/%d/%d: %w", style, z, x, y, err)
 	}
 
 	if served {
 		h.statsController.TileServed(true, path, style)
 	}
-	return &TileResult{Path: path, Cached: false}, nil
+	return &TileResult{Path: path, Cached: false}, ran, nil
 }
 
 func (h *TileHandler) generateTileAndResponse(w http.ResponseWriter, r *http.Request, style string, z, x, y int, scale uint8, format models.ImageFormat, tileSize int) {
@@ -251,7 +260,11 @@ func (h *TileHandler) generateTileAndResponse(w http.ResponseWriter, r *http.Req
 	services.GlobalMetrics.IncrementInFlight("tile")
 	defer services.GlobalMetrics.DecrementInFlight("tile")
 
-	result, err := h.GenerateTile(r.Context(), style, z, x, y, scale, format, tileSize)
+	result, ran, err := h.generateTile(r.Context(), style, z, x, y, scale, format, tileSize, true)
+	// The tile rate limit charges for a tile this request rendered or
+	// downloaded. One served from the disk cache, or shared with the
+	// request that was already generating it, is free.
+	chargeRender(r, ran, err)
 	if err != nil {
 		// Client disconnects shouldn't be reported as server errors.
 		if errors.Is(err, context.Canceled) {

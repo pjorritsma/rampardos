@@ -63,6 +63,11 @@ type Config struct {
 	// unauthenticated. 0 disables it.
 	RenderRatePerMinute float64
 	RenderRateBurst     float64
+	// Tile rate limit: the same limiter on /tile, with its own, larger
+	// budget. A map client asks for a screenful of tiles at once, and
+	// one tile is a fraction of a staticmap. 0 disables it.
+	TileRatePerMinute float64
+	TileRateBurst     float64
 	// RenderRateExempt lists client networks (CIDRs or addresses,
 	// comma-separated) the render limit never applies to. Empty means
 	// loopback and the private ranges, where the install's own consumer
@@ -164,6 +169,8 @@ func Load() *Config {
 
 		RenderRatePerMinute: getEnvFloat("RENDER_RATE_PER_MINUTE", 60),
 		RenderRateBurst:     getEnvFloat("RENDER_RATE_BURST", 20),
+		TileRatePerMinute:   getEnvFloat("TILE_RATE_PER_MINUTE", 600),
+		TileRateBurst:       getEnvFloat("TILE_RATE_BURST", 200),
 		RenderRateExempt:    strings.TrimSpace(os.Getenv("RENDER_RATE_EXEMPT")),
 
 		TrustedProxies: strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")),

@@ -266,6 +266,46 @@ func main() {
 	r.Use(custommw.Timeout(cfg.RequestTimeout))
 	r.Use(custommw.DebugRequestBody())
 
+	// The render and tile routes are public and unauthenticated. The
+	// renderer's global semaphore already caps concurrent renders, so an
+	// overload queues rather than crashes — but it does not decide whose
+	// work fills that queue, and a caller sweeping parameters misses
+	// every cache and can hold it alone. The limiters charge per client,
+	// and only for work that actually ran (see ChargeRender), so 304s,
+	// cached tiles and shared viewports stay free. Clients inside the
+	// network are exempt by default: the limit is for the public
+	// internet, and the install's own consumer would otherwise be the
+	// first refused.
+	renderExempt, err := custommw.ParseNetworks(cfg.RenderRateExempt, custommw.InternalNetworks)
+	if err != nil {
+		slog.Error("Invalid RENDER_RATE_EXEMPT", "error", err)
+		os.Exit(1)
+	}
+	// limited builds the middleware for one group of routes. Each has
+	// its own limiter, so tiles and staticmaps draw on separate budgets.
+	limited := func(what, rateVar string, perMinute, burst float64) func(http.Handler) http.Handler {
+		l := custommw.NewRenderLimiter(custommw.RenderLimitConfig{
+			PerMinute: perMinute,
+			Burst:     burst,
+			Exempt:    renderExempt,
+		})
+		if l == nil {
+			slog.Warn(what+" rate limiting disabled", "var", rateVar)
+		} else {
+			slog.Info(what+" rate limiting enabled",
+				"perMinute", perMinute, "burst", burst, "exempt", renderExempt)
+		}
+		label := strings.ToLower(what) + "_rate_limit"
+		return custommw.RenderLimit(l, func(ip string) {
+			slog.Warn(what+" rate limit exceeded", "ip", ip)
+			if services.GlobalMetrics != nil {
+				services.GlobalMetrics.RecordHTTPError(label, http.StatusTooManyRequests)
+			}
+		})
+	}
+	renderLimited := limited("Render", "RENDER_RATE_PER_MINUTE", cfg.RenderRatePerMinute, cfg.RenderRateBurst)
+	tileLimited := limited("Tile", "TILE_RATE_PER_MINUTE", cfg.TileRatePerMinute, cfg.TileRateBurst)
+
 	// Public routes. Tiles, TileJSON and the style list are read by
 	// browser map clients on other origins, so they carry CORS.
 	r.Group(func(r chi.Router) {
@@ -275,41 +315,10 @@ func main() {
 			r.Options(pattern, noContent)
 		}
 		r.Get("/styles", stylesHandler.Get)
-		r.Get("/tile/{style}/{z}/{x}/{y}/{scale}/{format}", tileHandler.Get)
+		// Inside CORS, so a browser client can read the 429. Only the
+		// tiles are limited: TileJSON and the style list render nothing.
+		r.With(tileLimited).Get("/tile/{style}/{z}/{x}/{y}/{scale}/{format}", tileHandler.Get)
 		r.Get("/tile/{file}", tileJSONHandler.Get) // {style}.json
-	})
-
-	// The render routes are public and unauthenticated. The renderer's
-	// global semaphore already caps concurrent renders, so an overload
-	// queues rather than crashes — but it does not decide whose work
-	// fills that queue, and a caller sweeping parameters misses every
-	// cache and can hold it alone. The limiter charges per client IP,
-	// and only for renders that actually ran (see ChargeRender), so
-	// 304s and shared viewports stay free. Clients inside the network
-	// are exempt by default: the limit is for the public internet, and
-	// the install's own consumer would otherwise be the first refused.
-	renderExempt, err := custommw.ParseNetworks(cfg.RenderRateExempt, custommw.InternalNetworks)
-	if err != nil {
-		slog.Error("Invalid RENDER_RATE_EXEMPT", "error", err)
-		os.Exit(1)
-	}
-	renderLimiter := custommw.NewRenderLimiter(custommw.RenderLimitConfig{
-		PerMinute: cfg.RenderRatePerMinute,
-		Burst:     cfg.RenderRateBurst,
-		Exempt:    renderExempt,
-	})
-	if renderLimiter == nil {
-		slog.Warn("Render rate limiting disabled", "var", "RENDER_RATE_PER_MINUTE")
-	} else {
-		slog.Info("Render rate limiting enabled",
-			"perMinute", cfg.RenderRatePerMinute, "burst", cfg.RenderRateBurst,
-			"exempt", renderExempt)
-	}
-	renderLimited := custommw.RenderLimit(renderLimiter, func(ip string) {
-		slog.Warn("Render rate limit exceeded", "ip", ip)
-		if services.GlobalMetrics != nil {
-			services.GlobalMetrics.RecordHTTPError("render_rate_limit", http.StatusTooManyRequests)
-		}
 	})
 
 	r.Group(func(r chi.Router) {

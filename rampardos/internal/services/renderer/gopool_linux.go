@@ -477,7 +477,7 @@ func (r *GoPoolRenderer) getOrCreatePool(styleID string, scale uint8) (*goStyleP
 
 			stylePath := filepath.Join(rcfg.StylesDir, styleID, "style.json")
 			if _, err := os.Stat(stylePath); err != nil {
-				return nil, fmt.Errorf("renderer: unknown style %q (no style.json at %s)", styleID, stylePath)
+				return nil, fmt.Errorf("%w %q (no style.json at %s)", ErrUnknownStyle, styleID, stylePath)
 			}
 
 			ratio := int(scale)
