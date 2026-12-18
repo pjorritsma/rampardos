@@ -498,9 +498,7 @@ func main() {
 		staticHandler.ServeHTTP(w, req)
 	})
 
-	r.Get("/favicon.ico", func(w http.ResponseWriter, req *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
+	r.Get("/favicon.ico", serveFavicon)
 
 	// Root redirect
 	r.Get("/", func(w http.ResponseWriter, req *http.Request) {
@@ -671,6 +669,16 @@ func absPath(rel string) string {
 		return rel // best-effort fallback
 	}
 	return abs
+}
+
+// serveFavicon answers the /favicon.ico a browser asks for on its own. The
+// admin pages name their icon; a tile or a static map opened in a tab does
+// not, and gets this one.
+func serveFavicon(w http.ResponseWriter, req *http.Request) {
+	// Go knows no type for .ico and would sniff one from the bytes.
+	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFileFS(w, req, static.FS, "img/favicon.ico")
 }
 
 // pprofPath is where the profiling endpoints live when PPROF_ENABLED is

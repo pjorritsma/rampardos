@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/xml"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	custommw "github.com/lenisko/rampardos/internal/middleware"
+	"github.com/lenisko/rampardos/internal/static"
 )
 
 // TestDetachRequestTimeoutStripsDeadline pins the pprof wiring
@@ -118,5 +123,68 @@ func TestPprofServesProfilesUnderAdmin(t *testing.T) {
 			}
 			t.Errorf("%s: status = %d, body starts %q; want 200 with %q", path, rec.Code, body, want)
 		}
+	}
+}
+
+// /favicon.ico answered 204, so every tab showed the browser's blank icon.
+func TestFaviconIsAnIcon(t *testing.T) {
+	rec := httptest.NewRecorder()
+	serveFavicon(rec, httptest.NewRequest(http.MethodGet, "/favicon.ico", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "image/x-icon" {
+		t.Errorf("Content-Type = %q, want image/x-icon", got)
+	}
+	// An ICO file: reserved 0, type 1, then the number of images, each
+	// with a 16-byte entry giving its size and where its data starts.
+	ico := rec.Body.Bytes()
+	if len(ico) < 6 || !bytes.Equal(ico[:4], []byte{0, 0, 1, 0}) {
+		t.Fatalf("body is not an ICO file: starts % x", ico[:min(len(ico), 6)])
+	}
+	count := int(binary.LittleEndian.Uint16(ico[4:6]))
+	if count == 0 || len(ico) < 6+16*count {
+		t.Fatalf("ICO names %d images in %d bytes", count, len(ico))
+	}
+	png := []byte("\x89PNG\r\n\x1a\n")
+	for i := range count {
+		entry := ico[6+16*i : 6+16*(i+1)]
+		size := int(binary.LittleEndian.Uint32(entry[8:12]))
+		offset := int(binary.LittleEndian.Uint32(entry[12:16]))
+		if offset+size > len(ico) {
+			t.Fatalf("image %d runs past the end of the file", i)
+		}
+		if !bytes.HasPrefix(ico[offset:offset+size], png) {
+			t.Errorf("image %d is not a PNG", i)
+		}
+	}
+}
+
+// The pages link to the SVG under /static, so it has to be in the embedded
+// files and has to parse.
+func TestFaviconSVGIsEmbedded(t *testing.T) {
+	f, err := static.FS.Open("img/favicon.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	dec := xml.NewDecoder(f)
+	var root string
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("favicon.svg does not parse: %v", err)
+		}
+		if el, ok := tok.(xml.StartElement); ok && root == "" {
+			root = el.Name.Local
+		}
+	}
+	if root != "svg" {
+		t.Errorf("root element = %q, want svg", root)
 	}
 }
