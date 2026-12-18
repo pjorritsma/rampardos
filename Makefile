@@ -26,10 +26,8 @@ DOCKER_TAG=latest
 # see comment in .github/workflows/docker-build.yml.
 DOCKER_PLATFORMS=linux/amd64
 
-# In-process Go renderer — see plan in
-# docs/superpowers/plans/2026-05-01-in-process-go-renderer.md.
-# The renderer links maplibre-native-c statically from the release's
-# preset Go module (rampardos/internal/services/renderer/native_linux.go),
+# In-process Go renderer. It links maplibre-native-c statically from the
+# release's preset Go module (rampardos/internal/services/renderer/native_linux.go),
 # so a Linux build with cgo needs nothing downloaded beforehand.
 
 # Default target
