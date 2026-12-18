@@ -2,12 +2,14 @@ package utils
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -332,7 +334,7 @@ func drawMarkerNRGBA(canvas *image.NRGBA, staticMap models.StaticMap, marker mod
 	}
 	if markerImg == nil {
 		var err error
-		markerImg, err = loadImage(markerPath)
+		markerImg, err = loadMarkerImage(markerPath)
 		if err != nil {
 			return
 		}
@@ -464,6 +466,39 @@ func scaleImage(src image.Image, width, height int) image.Image {
 	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
 	xdraw.BiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Over, nil)
 	return dst
+}
+
+// maxMarkerPixels bounds the size of a marker image this server will
+// decode. A marker file comes from a URL the requester chose, and a
+// decoder allocates for the dimensions the header claims before it
+// reads a pixel: a few hundred bytes announcing 65535×65535 asked for
+// 16 GiB. 4096×4096 is far beyond any marker and decodes to 64 MiB.
+const maxMarkerPixels = 4096 * 4096
+
+// errMarkerTooLarge is returned for a marker over maxMarkerPixels.
+var errMarkerTooLarge = errors.New("marker image dimensions too large")
+
+// loadMarkerImage is loadImage for a marker: it reads the header first
+// and refuses an image whose claimed size is over maxMarkerPixels.
+func loadMarkerImage(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxMarkerPixels {
+		return nil, errMarkerTooLarge
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(f)
+	return img, err
 }
 
 // loadImage loads an image from a file

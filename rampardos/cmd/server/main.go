@@ -86,7 +86,7 @@ func main() {
 	// endpoint. External style tiles may reach the host an admin
 	// configured, wherever it is, but nothing it redirects to.
 	services.InitHTTPService(cfg)
-	if hosts := services.NewAssetHostPolicy(cfg.AssetAllowedHosts).AllowedHosts(); len(hosts) > 0 {
+	if hosts := services.AssetAllowedHosts(); len(hosts) > 0 {
 		slog.Warn("Asset fetches may reach non-public addresses for these hosts",
 			"hosts", hosts, "var", "ASSET_ALLOWED_HOSTS")
 	}
@@ -347,6 +347,12 @@ func main() {
 			"var", "METRICS_TOKEN")
 	} else {
 		slog.Info("/metrics requires a bearer token", "var", "METRICS_TOKEN")
+		// Nothing counts or slows guesses at the token, so its length
+		// is the whole defence.
+		if len(cfg.MetricsToken) < minMetricsTokenLen {
+			slog.Warn("METRICS_TOKEN is short and guesses at it are not limited: use a long random value, e.g. `openssl rand -hex 32`",
+				"var", "METRICS_TOKEN", "length", len(cfg.MetricsToken), "recommended", minMetricsTokenLen)
+		}
 	}
 	r.Handle("/metrics", custommw.MetricsAuth(cfg.MetricsToken, promhttp.Handler()))
 
@@ -591,6 +597,11 @@ func main() {
 	}
 	slog.Info("Server stopped")
 }
+
+// minMetricsTokenLen is the METRICS_TOKEN length below which startup
+// warns. 24 characters of a random hex or base64 value is 96 bits or
+// more, beyond guessing at any request rate this server can answer.
+const minMetricsTokenLen = 24
 
 func initCacheCleaners(cfg *config.Config) {
 	// Tile cache

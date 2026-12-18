@@ -17,18 +17,34 @@ func TestBlockedIPClassification(t *testing.T) {
 	blocked := []string{
 		"127.0.0.1", "127.255.255.254", // loopback
 		"10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", // RFC1918
-		"169.254.169.254",          // cloud metadata
-		"0.0.0.0",                  // unspecified
-		"224.0.0.1",                // multicast
+		"169.254.169.254",           // cloud metadata
+		"0.0.0.0",                   // unspecified
+		"224.0.0.1",                 // multicast
 		"100.64.0.1", "100.127.0.1", // carrier-grade NAT
-		"::1",                      // IPv6 loopback
-		"fe80::1",                  // IPv6 link-local
-		"fc00::1", "fd00::1",       // IPv6 unique-local
-		"fd00:ec2::254",            // IPv6 metadata
-		"::",                       // IPv6 unspecified
-		"::ffff:127.0.0.1",         // IPv4-mapped loopback
-		"::ffff:169.254.169.254",   // IPv4-mapped metadata
-		"64:ff9b::7f00:1",          // NAT64-embedded loopback
+		"::1",                // IPv6 loopback
+		"fe80::1",            // IPv6 link-local
+		"fc00::1", "fd00::1", // IPv6 unique-local
+		"fd00:ec2::254",          // IPv6 metadata
+		"::",                     // IPv6 unspecified
+		"::ffff:127.0.0.1",       // IPv4-mapped loopback
+		"::ffff:169.254.169.254", // IPv4-mapped metadata
+		"64:ff9b::7f00:1",        // NAT64-embedded loopback
+		"64:ff9b::a9fe:a9fe",     // NAT64-embedded metadata
+		// Special-purpose ranges the net.IP helpers did not cover.
+		"0.1.2.3",                                  // "this network"
+		"192.0.0.1",                                // IETF protocol assignments
+		"192.0.2.1", "198.51.100.1", "203.0.113.1", // documentation
+		"192.88.99.1",                  // 6to4 relay anycast
+		"198.18.0.1", "198.19.255.255", // benchmarking
+		"240.0.0.1", "255.255.255.255", // reserved, broadcast
+		"::7f00:1",                       // IPv4-compatible loopback
+		"64:ff9b:1::1",                   // local-use NAT64
+		"100::1",                         // discard-only
+		"2001::1", "2001:0:4136:e378::1", // IETF assignments, Teredo
+		"2001:db8::1",                        // documentation
+		"2002:7f00:1::1", "2002:a9fe:a9fe::", // 6to4 around loopback, metadata
+		"fec0::1", // site-local
+		"ff02::1", // multicast
 	}
 	for _, s := range blocked {
 		if ip := net.ParseIP(s); !blockedIP(ip) {
@@ -38,9 +54,15 @@ func TestBlockedIPClassification(t *testing.T) {
 
 	allowed := []string{
 		"8.8.8.8", "1.1.1.1", "93.184.216.34",
-		"172.32.0.1",  // just outside RFC1918
+		"172.32.0.1",                // just outside RFC1918
 		"100.63.0.1", "100.128.0.1", // just outside CGNAT
 		"2606:4700::1111",
+		"64:ff9b::808:808",             // NAT64 around a public address
+		"198.17.255.255", "198.20.0.1", // just outside benchmarking
+		"192.0.1.1", "192.0.3.1", // beside the 192.0.0/24 and 192.0.2/24 lines
+		"223.255.255.255", "1.0.0.0", // just outside multicast, "this network"
+		"2001:200::1", "2003::1", // just outside 2001::/23, and 6to4
+		"fbff::1", // just below unique-local
 	}
 	for _, s := range allowed {
 		if ip := net.ParseIP(s); blockedIP(ip) {
@@ -50,6 +72,33 @@ func TestBlockedIPClassification(t *testing.T) {
 
 	if !blockedIP(nil) {
 		t.Error("nil IP allowed, want blocked")
+	}
+	if !blockedIP(net.IP{1, 2, 3}) {
+		t.Error("malformed IP allowed, want blocked")
+	}
+}
+
+// The dial hook sees what the dialer is about to connect to. A zoned
+// link-local address is still link-local, and anything it cannot read
+// as an address is refused.
+func TestControlConnRefusesZonedAndUnreadableAddresses(t *testing.T) {
+	p := NewAssetHostPolicy("")
+	for _, addr := range []string{
+		"[fe80::1%eth0]:80",
+		"[::1]:80",
+		"127.0.0.1:80",
+		"not-an-address:80",
+		"127.0.0.1", // no port
+		"",
+	} {
+		if err := p.controlConn("tcp", addr, nil); !errors.Is(err, ErrBlockedAddress) {
+			t.Errorf("controlConn(%q) = %v, want ErrBlockedAddress", addr, err)
+		}
+	}
+	for _, addr := range []string{"8.8.8.8:443", "[2606:4700::1111]:443"} {
+		if err := p.controlConn("tcp", addr, nil); err != nil {
+			t.Errorf("controlConn(%q) = %v, want nil", addr, err)
+		}
 	}
 }
 

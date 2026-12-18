@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"strings"
+
+	"github.com/lenisko/rampardos/internal/services"
 )
 
 // MetricsAuth guards the Prometheus endpoint with a bearer token.
@@ -34,7 +36,11 @@ func MetricsAuth(token string, next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !metricsTokenOK(r, want) {
-			recordAuthError(http.StatusNotFound)
+			// Its own label: under the admin login's it read as
+			// failed dashboard logins.
+			if services.GlobalMetrics != nil {
+				services.GlobalMetrics.RecordHTTPError("metrics_auth", http.StatusNotFound)
+			}
 			http.NotFound(w, r)
 			return
 		}

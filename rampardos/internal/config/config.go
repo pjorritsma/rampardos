@@ -24,7 +24,6 @@ type Config struct {
 
 	// HTTP client settings
 	HTTPMaxConns int
-	HTTPTimeout  time.Duration // General HTTP timeout (0 = unlimited)
 
 	// Cache settings
 	TileCacheMaxAge      *uint32
@@ -136,7 +135,6 @@ func Load() *Config {
 		RendererStartupTimeout: getEnvSeconds("RENDERER_STARTUP_TIMEOUT_SECONDS", 10),
 
 		HTTPMaxConns: getEnvInt("HTTP_MAX_CONNS", 100),
-		HTTPTimeout:  getEnvSeconds("HTTP_TIMEOUT_SECONDS", 15), // 0 = unlimited
 
 		TileCacheMaxAge:      getEnvUint32("TILE_CACHE_MAX_AGE_MINUTES", 10080),
 		TileCacheDelay:       getEnvUint32("TILE_CACHE_DELAY_SECONDS", 3600),
