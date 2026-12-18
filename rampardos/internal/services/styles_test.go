@@ -45,6 +45,43 @@ func TestAnalyzeUsageReadsDirectoryStyleJSON(t *testing.T) {
 	}
 }
 
+// Names with {field} tokens are filled in per feature, so the analysis
+// matched them literally and listed "{class}_11" as missing from a sprite
+// full of "bus_11"-style icons.
+func TestAnalyzeStyleMatchesTokenIconsAsPatterns(t *testing.T) {
+	folder := t.TempDir()
+	styleDir := filepath.Join(folder, "tokens")
+	if err := os.MkdirAll(styleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	style := []byte(`{
+		"version": 8,
+		"layers": [
+			{"id":"poi","type":"symbol","layout":{"icon-image":"{class}_11"}},
+			{"id":"shield","type":"symbol","layout":{"icon-image":"road_{ref_length}"}},
+			{"id":"us","type":"symbol","layout":{"icon-image":"{network}_shield_{ref_length}"}},
+			{"id":"star","type":"symbol","layout":{"icon-image":"star_11"}},
+			{"id":"oneway","type":"symbol","layout":{"icon-image":"oneway"}},
+			{"id":"water","type":"fill","paint":{"fill-pattern":"wave"}}
+		]
+	}`)
+	sprite := []byte(`{"bus_11":{},"road_1":{},"star_11":{},"wave":{}}`)
+	if err := os.WriteFile(filepath.Join(styleDir, "style.json"), style, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(styleDir, "sprite.json"), sprite, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := &StylesController{folder: folder, fontsController: NewFontsController(t.TempDir())}
+	got := sc.analyzeStyle("tokens").MissingIcons
+
+	want := []string{"oneway", "{network}_shield_{ref_length}"}
+	if !slices.Equal(got, want) {
+		t.Errorf("missing icons = %v, want %v", got, want)
+	}
+}
+
 // An external style's ID is written into the tile cache's file names,
 // so it must be a single path element: with "../" in it, tiles were
 // written wherever the ID pointed.
