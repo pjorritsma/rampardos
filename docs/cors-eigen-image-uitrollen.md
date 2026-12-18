@@ -69,12 +69,17 @@ Op de server moet een image draaien dat uit deze fork is gebouwd.
 
 **Route A: het image van de fork (aanbevolen).** De workflow
 `.github/workflows/docker-build.yml` gebruikt `github.repository` als
-imagenaam. In de fork publiceert elke push naar een andere branch dan
-`master` dus naar `ghcr.io/pjorritsma/rampardos`, met de tags `<branch>`
-en `<commit-sha>`. Controleer op
+imagenaam. In de fork publiceert elke push naar `develop` dus naar
+`ghcr.io/pjorritsma/rampardos`, met de tags `develop` en `<commit-sha>`.
+Controleer op
 `https://github.com/pjorritsma/rampardos/pkgs/container/rampardos` of
 dat zo is (GitHub Actions moet in de fork aan staan). Let op:
 
+- Een push naar een andere branch draait alleen de tests en bouwt geen
+  image. Wil je een image van zo'n branch, start de workflow dan met de
+  hand: Actions → Build and Push Docker Image → Run workflow en kies de
+  branch, of `gh workflow run docker-build.yml --ref <branch>`. Het
+  image krijgt de tags `<branch>` en `<commit-sha>`.
 - Een tag voor een branch met een `/` krijgt een `-`: de branch
   `fix/security-hardening` wordt `fix-security-hardening`.
 - `latest` krijgt alleen een push naar `master`. Gebruik dus de

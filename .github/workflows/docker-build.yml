@@ -16,6 +16,9 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+# Every push runs `test`. Only develop, a merge into master and a manual
+# run go on to build an image (see the `build` job's condition).
+#
 # The build is split per architecture and fanned out to native runners
 # so amd64 and arm64 build in parallel rather than serially under QEMU.
 # Each arch pushes a digest-only image (no tags) to ghcr.io, then a
@@ -64,11 +67,22 @@ jobs:
           cache-to: type=gha,mode=max,scope=linux-amd64
 
   build:
+    # An image is built only where one is deployed from:
+    #   - a push to develop          -> tags `develop` and the commit sha
+    #   - a PR merged into master    -> also `latest`
+    #   - a manual run on any branch -> tags the branch name and the sha
+    #     (Actions -> Run workflow, or
+    #      `gh workflow run docker-build.yml --ref <branch>`)
+    # A push to any other branch runs only `test`. Building there
+    # published both architectures under a branch tag for every push to
+    # every PR branch.
+    #
     # Skip sentinel uses bracketed form so commit messages and PR
     # titles can mention the feature in prose without inadvertently
     # disabling CI for themselves.
     if: >
       (github.event_name == 'push' &&
+       github.ref == 'refs/heads/develop' &&
        !contains(github.event.head_commit.message, '[skip ci]')) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.merged == true &&
