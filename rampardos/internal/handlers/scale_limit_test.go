@@ -118,6 +118,42 @@ func TestMultiStaticMapRefusesUnsupportedFormat(t *testing.T) {
 	}
 }
 
+// A local marker is read from "Markers/" + its name, so a name with
+// "../" drew any image the server could read onto a public map. The
+// staticmap handler refuses it before anything renders, and the multi
+// handler does so for each component, which skips the staticmap
+// handler's checks.
+func TestStaticMapRefusesMarkerOutsideMarkersFolder(t *testing.T) {
+	fake := &renderer.Fake{}
+	h := NewStaticMapHandler(fake, nil, newTestStatsController(), nil)
+	for name, marker := range map[string]string{
+		"url":      `{"url":"../Cache/Static/x.png","latitude":1,"longitude":1,"width":10,"height":10}`,
+		"fallback": `{"url":"https://example.com/m.png","fallback_url":"../x.png","latitude":1,"longitude":1,"width":10,"height":10}`,
+	} {
+		body := `{"style":"basic","latitude":1,"longitude":1,"zoom":10,"width":100,"height":100,"markers":[` + marker + `]}`
+		rec := httptest.NewRecorder()
+		h.Post(rec, httptest.NewRequest(http.MethodPost, "/staticmap", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, rec.Code)
+		}
+	}
+	if calls := fake.Snapshot(); len(calls) != 0 {
+		t.Fatalf("renderer called %d times for refused markers", len(calls))
+	}
+}
+
+func TestMultiStaticMapRefusesMarkerOutsideMarkersFolder(t *testing.T) {
+	h := NewMultiStaticMapHandler(nil, newTestStatsController())
+	component := `{"style":"basic","latitude":1,"longitude":1,"zoom":10,"width":100,"height":100,` +
+		`"markers":[{"url":"../Cache/Static/x.png","latitude":1,"longitude":1,"width":10,"height":10}]}`
+	body := `{"grid":[{"direction":"first","maps":[{"direction":"first","map":` + component + `}]}]}`
+	rec := httptest.NewRecorder()
+	h.Post(rec, httptest.NewRequest(http.MethodPost, "/multistaticmap", strings.NewReader(body)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400", rec.Code)
+	}
+}
+
 func TestStaticMapSizeError(t *testing.T) {
 	ok := models.StaticMap{Width: 4096, Height: 4096, Scale: models.MaxScale}
 	if msg := ok.SizeError(); msg != "" {

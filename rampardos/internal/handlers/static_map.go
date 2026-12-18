@@ -260,6 +260,11 @@ func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request,
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
+	if msg := staticMap.MarkerError(); msg != "" {
+		services.GlobalMetrics.RecordValidationError("staticmap", "marker")
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
 	if msg := staticMap.SizeError(); msg != "" {
 		services.GlobalMetrics.RecordError("staticmap", sizeErrorLabel(staticMap))
 		http.Error(w, msg, http.StatusBadRequest)
@@ -666,6 +671,7 @@ func (h *StaticMapHandler) downloadMarkers(ctx context.Context, staticMap models
 
 			if err := services.DownloadFile(ctx, md.marker.URL, md.path, "", services.AssetDownloadTimeout); err != nil {
 				if md.marker.FallbackURL == "" {
+					services.WarnMarkerFailure(md.marker.URL, err)
 					return
 				}
 				fallbackHash := utils.PersistentHashString(md.marker.FallbackURL)
@@ -676,8 +682,12 @@ func (h *StaticMapHandler) downloadMarkers(ctx context.Context, staticMap models
 					h.statsController.MarkerServed(false, fallbackPath, fallbackDomain)
 					return
 				}
-				if err := services.DownloadFile(ctx, md.marker.FallbackURL, fallbackPath, "", services.AssetDownloadTimeout); err == nil {
+				// A primary that fails while its fallback works is what a
+				// fallback is for: only both failing is worth a warning.
+				if ferr := services.DownloadFile(ctx, md.marker.FallbackURL, fallbackPath, "", services.AssetDownloadTimeout); ferr == nil {
 					h.statsController.MarkerServed(true, fallbackPath, fallbackDomain)
+				} else {
+					services.WarnMarkerFailure(md.marker.URL, err, "fallback", md.marker.FallbackURL, "fallback_error", ferr)
 				}
 			} else {
 				h.statsController.MarkerServed(true, md.path, md.domain)

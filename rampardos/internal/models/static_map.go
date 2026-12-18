@@ -36,6 +36,17 @@ func (s StaticMap) FormatError() string {
 	return "Invalid format (png, jpg, jpeg or webp)"
 }
 
+// MarkerError reports the first marker whose local name points outside
+// Markers/ (see Marker.PathError), or "" when there is none.
+func (s StaticMap) MarkerError() string {
+	for _, m := range s.Markers {
+		if msg := m.PathError(); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
 // SizeError reports a static map too large to render (width, height or
 // scale), or "" when it is within the limits.
 func (s StaticMap) SizeError() string {

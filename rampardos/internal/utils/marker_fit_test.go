@@ -98,3 +98,41 @@ func TestDrawMarkerPreservesAspectRatio(t *testing.T) {
 		}
 	}
 }
+
+// The handlers refuse a local marker name that leaves Markers/; drawing
+// refuses it too, for any caller that skips them. The image outside
+// Markers/ exists and decodes, so only the name check keeps it off.
+func TestDrawMarkerRefusesNameOutsideMarkers(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.MkdirAll("Markers", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for i := range src.Pix {
+		src.Pix[i] = 255
+	}
+	f, err := os.Create("outside.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, src); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	staticMap := models.StaticMap{Latitude: 51.5, Longitude: -0.1, Zoom: 15, Width: 100, Height: 100, Scale: 1}
+	for _, m := range []models.Marker{
+		{URL: "../outside.png"},
+		{URL: "missing.png", FallbackURL: "../outside.png"},
+	} {
+		m.Width, m.Height, m.Latitude, m.Longitude = 16, 16, 51.5, -0.1
+		canvas := image.NewNRGBA(image.Rect(0, 0, 100, 100))
+		drawMarkerNRGBA(canvas, staticMap, m, NewSphericalMercator(), 1)
+		for _, p := range canvas.Pix {
+			if p != 0 {
+				t.Fatalf("marker %+v: an image outside Markers/ was drawn", m)
+			}
+		}
+	}
+}
