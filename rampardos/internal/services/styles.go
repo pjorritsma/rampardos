@@ -40,13 +40,14 @@ func NewStylesController(externalStyles []models.Style, folder string, fontsCont
 		externalStyles:  make(map[string]models.Style),
 	}
 
-	// Load external styles from env and file
-	for _, style := range externalStyles {
-		sc.externalStyles[style.ID] = style
-	}
-
-	// Load saved external styles
-	for _, style := range sc.loadExternalStyles() {
+	// Load external styles from env and file, then the saved ones. An
+	// ID that is not a single path element is left out: no public route
+	// accepts it, and seeding it would write tiles outside the cache.
+	for _, style := range append(externalStyles, sc.loadExternalStyles()...) {
+		if !models.ValidStyleID(style.ID) {
+			slog.Warn("Skipping external style: its ID is not a single path element", "id", style.ID)
+			continue
+		}
 		sc.externalStyles[style.ID] = style
 	}
 
@@ -274,6 +275,12 @@ func (sc *StylesController) GetExternalStyle(name string) *models.Style {
 func (sc *StylesController) AddExternalStyle(style models.Style) error {
 	if !style.IsExternal() || style.URL == "" {
 		return fmt.Errorf("URL is required for external styles")
+	}
+	// The ID is written into the tile cache's file names
+	// (Cache/Tile/<id>-z-x-y-scale.format): with a path separator in it
+	// the tiles land wherever the ID points.
+	if !models.ValidStyleID(style.ID) {
+		return fmt.Errorf("invalid style ID: it must be a single name, without path separators")
 	}
 
 	sc.mu.Lock()

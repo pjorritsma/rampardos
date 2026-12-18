@@ -118,7 +118,7 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `HOSTNAME` | HTTP bind hostname | `0.0.0.0` |
 | `REQUEST_TIMEOUT` | Per-request deadline (Go duration: `10s`, `2m`, …) | `10s` |
 | `ADMIN_USERNAME` | Admin dashboard username (empty disables dashboard) | — |
-| `ADMIN_PASSWORD` | Admin dashboard password | — |
+| `ADMIN_PASSWORD` | Admin dashboard password. Startup warns when it is shorter than 12 characters or equal to the username | — |
 | `ADMIN_SESSION_TTL` | How long an admin login lasts (Go duration) | `12h` |
 | `PREVIEW_LATITUDE` | Admin /styles preview centre | `52.5200` |
 | `PREVIEW_LONGITUDE` | Admin /styles preview centre | `13.4050` |
@@ -151,12 +151,13 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `TILE_RATE_PER_MINUTE` | The same limit for `/tile`, with its own budget; `0` disables it. Only tiles that were rendered or downloaded for the request are charged — tiles already in the cache are free | `600` |
 | `TILE_RATE_BURST` | How much of the tile budget one client may spend at once, and the most tile requests it may have in flight together | `200` |
 | `RENDER_RATE_EXEMPT` | Client networks the render and tile limits never apply to: comma-separated CIDRs or addresses, or `off` for none. Add your poracle host here if it reaches this server from a public address | loopback and private ranges |
+| `RENDER_MAX_BODY_MB` | Largest request body `/staticmap` and `/multistaticmap` accept, in MiB; a larger one gets a 413. The body must also arrive within `REQUEST_TIMEOUT` (408). `0` removes the size limit | `8` |
 | `TRUSTED_PROXIES` | Networks whose `X-Forwarded-For` is believed when working out a client's address: comma-separated CIDRs or addresses, or `off` when the server is exposed directly. See [Client addresses](#client-addresses) | loopback and private ranges |
 | `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
 | `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
 | `ASSET_ALLOWED_HOSTS` | Comma-separated hostnames whose marker fetches may reach private, loopback or link-local addresses. Empty (the default) fetches markers only from public addresses. Not needed for an external style's tile server: the host in its URL is always reachable, internal or not | — |
 | `METRICS_TOKEN` | Bearer token a scraper must send to read `/metrics`. **Unset closes the endpoint** (404), so an existing install must set this to keep Prometheus scraping. Guesses are not rate-limited, so make it long and random (`openssl rand -hex 32`); startup warns below 24 characters | — |
-| `PPROF_ENABLED` | Mount `/debug/pprof` for live profiling | `false` |
+| `PPROF_ENABLED` | Mount `/admin/debug/pprof` for live profiling. Behind the admin login, so it needs `ADMIN_USERNAME` / `ADMIN_PASSWORD`: `go tool pprof http://user:pass@host/admin/debug/pprof/heap`. It used to be `/debug/pprof`, open to anyone; that path is gone | `false` |
 
 The image also sets `MALLOC_ARENA_MAX=64` and `GOMEMLIMIT=1GiB`. Fewer
 malloc arenas slow rendering, because every renderer thread allocates
@@ -252,21 +253,36 @@ Browsers sign in at `/admin/login` and get a session cookie that lasts
 `ADMIN_SESSION_TTL`; *Log out* in the settings menu ends it. Sessions
 are kept in memory, so a restart signs everyone out. Scripts can keep
 sending HTTP Basic credentials (`curl -u user:pass …`) with each
-request. Five failed logins from one IP within 15 minutes lock that IP
-out for the rest of the window. Cross-site `POST`/`PUT`/`DELETE`
-requests to `/admin` are refused (CSRF protection).
+request. Five failed logins from one client (an IPv4 address or an
+IPv6 /64) within 15 minutes lock that client out for the rest of the
+window. Cross-site `POST`/`PUT`/`DELETE` requests to `/admin` are
+refused (CSRF protection), and the dashboard cannot be shown in a
+frame.
 
 Serve the dashboard over HTTPS: the password and the session cookie
-travel with every request. The per-IP limit uses the client address
-worked out as described under [Client addresses](#client-addresses).
+travel with every request. The server speaks plain HTTP itself, so TLS
+is the reverse proxy's, and so is `Strict-Transport-Security`: set it
+there. The session cookie is marked `Secure` when the proxy sends
+`X-Forwarded-Proto: https`, or when the browser's login request shows
+it is on HTTPS. The login limit uses the client address worked out as
+described under [Client addresses](#client-addresses).
+
+The settings menu links to `/admin/metrics`: the same Prometheus
+metrics as `/metrics`, behind the login where `/metrics` wants a bearer
+token.
+
+Debug logging (settings menu) prints the request bodies of
+`/staticmap` and `/multistaticmap` to the log. Requests to `/admin`
+are never printed.
 
 ### Client addresses
 
-The login failure limit and the render rate limit are both per client
-IP. A request's address is the connecting peer, unless that peer is in
-`TRUSTED_PROXIES`: then it is taken from `X-Forwarded-For`, read from
-the right, skipping entries that are themselves trusted proxies.
-`X-Real-IP` and `True-Client-IP` are not read.
+The login failure limit and the render rate limit are both per client:
+an IPv4 address or an IPv6 /64. A request's address is the connecting
+peer, unless that peer is in `TRUSTED_PROXIES`: then it is taken from
+`X-Forwarded-For`, read from the right, skipping entries that are
+themselves trusted proxies. `X-Real-IP` and `True-Client-IP` are not
+read.
 
 - **Behind a reverse proxy** on the same host or container network, the
   default works, provided the proxy appends the client to

@@ -71,6 +71,17 @@ visible in the code.
   page can't attribute to a style. The tile store's `parseTileURL`
   range-checks the same way, which also keeps `tileKey` (29-bit x/y)
   collision-free.
+- **A style ID is one path element** (`models.ValidStyleID`). It is
+  joined into paths as written: a local style's folder, and
+  `Cache/Tile/<id>-…` for every style. Local IDs are held to
+  `[A-Za-z0-9_-]` by `PrepareStyle`, and `/tile` and `/staticmap`
+  check what they are given. Two ways around that were open. An
+  external style could be added with any ID, so its tiles were written
+  wherever the ID pointed; it is now refused when added and skipped
+  when loaded. And multistaticmap components skip the staticmap
+  handler's validation: `basic/.` passed the stat for `style.json`
+  and failed only in `PrepareStyle`, as a render that ran (a 500,
+  charged). The multi handler checks each component.
 - Regression hotspot. `77e68a8` reverted a scale>1 viewport bypass;
   `3f345cd` added per-scale pools. Exercise scale=1 **and** scale=2
   whenever you touch viewport/tile math.
@@ -363,7 +374,11 @@ visible in the code.
   length is the defence, and startup warns when it is short.
 - Sessions are in memory (`sessionStore`), so logout really revokes and
   a restart signs everyone out. Form and Basic logins share one
-  per-IP failure limit, keyed on the address `ClientIP` resolved.
+  failure limit per client, keyed (`loginKey`) on the address
+  `ClientIP` resolved: the address for IPv4, the /64 for IPv6, as
+  `renderKey` does. Per address, one IPv6 client had 2^64 counters
+  and met only the global limit, which shuts password logins for
+  everyone: it could keep them shut for as long as it liked.
 - **Client address** (`custommw.ClientIP`, not chi's `RealIP`). chi
   believed `True-Client-IP`, `X-Real-IP` and the *first*
   `X-Forwarded-For` entry from any peer, so one header gave each
@@ -383,6 +398,34 @@ visible in the code.
   (`maxGlobalLoginFailures` per window) bounds that, at the cost that
   a flood blocks password logins for everyone until the window ends
   (sessions keep working).
+- The session cookie's `Secure` flag (`isHTTPS`) follows
+  `X-Forwarded-Proto` or the `Origin` of the login POST. The Origin is
+  there because a proxy sends the first only when configured to, and
+  it can be believed for this: `CrossOriginProtection` passes only a
+  same-origin POST, and the flag goes on the requester's own cookie.
+  No HSTS is sent: this server does not terminate TLS, and the header
+  covers every port of the host, including a plain-HTTP one the
+  operator may still use directly.
+- `/admin/metrics` serves the Prometheus handler behind the login:
+  the dashboard's link to `/metrics` could never work, a browser
+  cannot send the bearer token.
+- **pprof is an admin route** (`mountPprof`, `/admin/debug/pprof`,
+  only with `PPROF_ENABLED`). At `/debug/pprof` it answered anyone,
+  and `?seconds=` held a profile open with the request deadline
+  detached. It could not simply be wrapped in the login where it was:
+  the session cookie is scoped to `/admin`. `pprof.Index` cuts the
+  literal `/debug/pprof/` off the path to find a profile's name, so
+  it gets the path with `/admin` stripped; without that every profile
+  URL shows the index (`TestPprofServesProfilesUnderAdmin`).
+- **Response headers.** `NoSniff` is on every route: the server stores
+  and serves bytes other people chose. `AdminHeaders` is on `/admin`:
+  no framing (SameSite=Lax keeps the cookie out of a frame on another
+  site, not on a sibling subdomain, and a click inside the framed
+  dashboard is same-origin, so `CrossOriginProtection` passes it) and
+  `Cache-Control: no-store` as a default. A handler that sets its own
+  `Cache-Control` replaces it; the font preview does, or every font
+  is refetched on each visit. The CSP names no script sources: the
+  pages use inline scripts and handlers.
 
 ## Tile admin (map, tile cache, seeding)
 
@@ -413,6 +456,31 @@ visible in the code.
   without bounds) seeds the whole area. After a selective combine every
   pre-existing dataset counts as active (the selection isn't recorded):
   over-counting only clips less.
+
+## Request bodies (render routes, debug logging)
+
+- `/staticmap` and `/multistaticmap` decode a JSON body from anyone,
+  and a JSON decoder holds the whole value in memory. `MaxBody` caps
+  the body (`RENDER_MAX_BODY_MB`, default 8) and the time it may take
+  to arrive (`REQUEST_TIMEOUT`). The server has no `ReadTimeout` and
+  must not get one: a dataset upload on the admin side runs for as long
+  as it takes. The request deadline does not cover this, being on the
+  context, which a blocked body read never looks at.
+- `MaxBody` **reads the body itself** and hands on a buffer. One
+  place then answers 413 or 408, where each handler would report its
+  failed decode as invalid JSON, and the read deadline covers the body
+  only: it is lifted once the body is in, so a render may take longer
+  (`TestMaxBodyDeadlineDoesNotBoundTheHandler`). On a refusal the
+  deadline stays and the connection is closed, so the server's own
+  drain of the rest of the body cannot wait on the client.
+- Order on the render group: limiter, `MaxBody`, `DebugRequestBody`.
+  The limiter first, so the bodies one client has in flight are
+  bounded by its burst before any is read.
+- `DebugRequestBody` is mounted on the render routes only and refuses
+  `/admin` wherever it is mounted. On the whole router it printed the
+  login form, username and password, to stdout while debug was on,
+  and, running ahead of the login, buffered and logged 32 MB bodies
+  for anyone on any path.
 
 ## Render rate limit
 

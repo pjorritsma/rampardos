@@ -82,6 +82,11 @@ func TestAdminPagesRender(t *testing.T) {
 		if !strings.Contains(body, `action="/admin/logout"`) {
 			t.Errorf("%s: no logout control", name)
 		}
+		// /metrics wants a bearer token, which a browser cannot send:
+		// the menu links to the copy behind the login.
+		if strings.Contains(body, `href="/metrics"`) || !strings.Contains(body, `href="/admin/metrics"`) {
+			t.Errorf("%s: the metrics link must point at /admin/metrics", name)
+		}
 	}
 
 	// Every page template must be covered above.

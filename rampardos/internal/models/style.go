@@ -1,5 +1,21 @@
 package models
 
+import "strings"
+
+// ValidStyleID reports whether id can name a style: a single path
+// element. A style ID is joined into filesystem paths as it is written
+// (a local style's folder, the tile cache's file names for every
+// style), so with a separator in it those paths lead wherever the ID
+// points. The renderer holds local IDs to a narrower set still
+// (renderer.PrepareStyle); this is the rule for all of them, external
+// ones included.
+func ValidStyleID(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	return !strings.ContainsAny(id, "/\\\x00")
+}
+
 // StyleAnalysis contains analysis results for a style
 type StyleAnalysis struct {
 	MissingFonts []string `json:"missingFonts"`

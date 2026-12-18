@@ -79,5 +79,9 @@ func (h *FontsHandler) GetFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Admin responses default to no-store (custommw.AdminHeaders), which
+	// would refetch every font on each visit to the fonts page. Kept in
+	// the browser's own cache and revalidated, a font costs a 304.
+	w.Header().Set("Cache-Control", "private, no-cache")
 	http.ServeFile(w, r, fontPath)
 }

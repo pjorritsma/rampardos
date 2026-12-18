@@ -72,6 +72,10 @@ type Config struct {
 	// loopback and the private ranges, where the install's own consumer
 	// (poracle) normally sits; "off" exempts nobody.
 	RenderRateExempt string
+	// RenderMaxBodyMB caps the request body of /staticmap and
+	// /multistaticmap, in MiB. They are public and hold the whole JSON
+	// body in memory. 0 leaves it unbounded.
+	RenderMaxBodyMB int
 
 	// TrustedProxies lists the networks (CIDRs or addresses,
 	// comma-separated) whose X-Forwarded-For is believed when working
@@ -107,7 +111,7 @@ type Config struct {
 	MetricsToken string
 
 	// Diagnostics
-	PprofEnabled bool // Mount net/http/pprof under /debug/pprof. Off by default — endpoints expose profiling data and pprof.Profile holds a goroutine for 30s per call.
+	PprofEnabled bool // Mount net/http/pprof under /admin/debug/pprof, behind the admin login. Off by default — endpoints expose profiling data and pprof.Profile holds a goroutine for 30s per call.
 
 	// Pyroscope settings
 	PyroscopeServerAddress        string
@@ -170,6 +174,7 @@ func Load() *Config {
 		TileRatePerMinute:   getEnvFloat("TILE_RATE_PER_MINUTE", 600),
 		TileRateBurst:       getEnvFloat("TILE_RATE_BURST", 200),
 		RenderRateExempt:    strings.TrimSpace(os.Getenv("RENDER_RATE_EXEMPT")),
+		RenderMaxBodyMB:     getEnvInt("RENDER_MAX_BODY_MB", 8),
 
 		TrustedProxies: strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")),
 

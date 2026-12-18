@@ -196,6 +196,17 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 				http.Error(w, msg, http.StatusBadRequest)
 				return
 			}
+			// The staticmap handler's style check is skipped as well,
+			// and a component's style is joined into paths as it is
+			// written. The renderer refused "basic/." only once it
+			// was building a pool for it: a failed render, logged,
+			// charged and answered with a 500, for what is a bad
+			// parameter.
+			if !models.ValidStyleID(m.Map.Style) {
+				services.GlobalMetrics.RecordValidationError("multistaticmap", "style")
+				http.Error(w, "Invalid style name", http.StatusBadRequest)
+				return
+			}
 			mapsToGenerate = append(mapsToGenerate, m.Map)
 			totalPixels += renderedPixels(m.Map)
 		}

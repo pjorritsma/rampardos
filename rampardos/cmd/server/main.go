@@ -264,7 +264,7 @@ func main() {
 	r.Use(custommw.RequestLogger())
 	r.Use(middleware.Recoverer)
 	r.Use(custommw.Timeout(cfg.RequestTimeout))
-	r.Use(custommw.DebugRequestBody())
+	r.Use(custommw.NoSniff)
 
 	// The render and tile routes are public and unauthenticated. The
 	// renderer's global semaphore already caps concurrent renders, so an
@@ -322,7 +322,16 @@ func main() {
 	})
 
 	r.Group(func(r chi.Router) {
+		// In this order. The limiter first, so a client's bodies in
+		// flight are bounded by its burst before any is read. Then the
+		// body bound: these routes decode JSON from anyone, and without
+		// it the size and the time a body may take were unlimited. The
+		// debug logger last, so what it buffers and prints is already
+		// bounded; it sits here, not on the whole router, because there
+		// it printed the admin login form (see DebugRequestBody).
 		r.Use(renderLimited)
+		r.Use(custommw.MaxBody(int64(cfg.RenderMaxBodyMB)<<20, cfg.RequestTimeout))
+		r.Use(custommw.DebugRequestBody())
 
 		r.Get("/staticmap", staticMapHandler.Get)
 		r.Post("/staticmap", staticMapHandler.Post)
@@ -356,30 +365,6 @@ func main() {
 	}
 	r.Handle("/metrics", custommw.MetricsAuth(cfg.MetricsToken, promhttp.Handler()))
 
-	// pprof endpoints for live profiling, gated by PPROF_ENABLED because
-	// these expose internal state and pprof.Profile ties up a goroutine
-	// for 30s per call. Sub-profiles (heap, goroutine, allocs, block,
-	// mutex, threadcreate) are routed through pprof.Index.
-	//
-	// The pprof routes detach the caller's request deadline — pprof.Profile
-	// and pprof.Trace honour `?seconds=N` up to arbitrary durations, but
-	// the global custommw.Timeout(cfg.RequestTimeout) above cancels
-	// r.Context() at REQUEST_TIMEOUT (default 10s) and would cut a
-	// 60-second profile short without any error surfaced to the client.
-	if cfg.PprofEnabled {
-		slog.Warn("pprof endpoints enabled", "path", "/debug/pprof")
-		r.Route("/debug/pprof", func(r chi.Router) {
-			r.Use(detachRequestTimeout)
-			r.Get("/", pprof.Index)
-			r.Get("/cmdline", pprof.Cmdline)
-			r.Get("/profile", pprof.Profile)
-			r.Get("/symbol", pprof.Symbol)
-			r.Post("/symbol", pprof.Symbol)
-			r.Get("/trace", pprof.Trace)
-			r.Get("/{name}", pprof.Index)
-		})
-	}
-
 	// Admin routes: login form with a session cookie, or Basic auth for
 	// scripts. CrossOriginProtection rejects cross-site POST/PUT/DELETE,
 	// which a browser holding the session (or cached Basic credentials)
@@ -391,9 +376,21 @@ func main() {
 		RenderLogin: views.LoginRenderer(templateRenderer),
 	})
 	views.SetAdminUsername(cfg.AdminUsername)
+	if why := weakAdminPassword(cfg.AdminUsername, cfg.AdminPassword); why != "" {
+		slog.Warn("ADMIN_PASSWORD is weak: "+why+". The login limit slows guessing, it does not stop it: use a long random value, e.g. `openssl rand -base64 18`",
+			"var", "ADMIN_PASSWORD", "recommended", minAdminPasswordLen)
+	}
 	crossOrigin := http.NewCrossOriginProtection()
+	if cfg.PprofEnabled {
+		slog.Warn("pprof endpoints enabled, behind the admin login", "path", pprofPath)
+		if cfg.AdminUsername == "" || cfg.AdminPassword == "" {
+			slog.Warn("PPROF_ENABLED has no effect while the dashboard is off: pprof needs the admin login",
+				"var", "ADMIN_USERNAME, ADMIN_PASSWORD")
+		}
+	}
 	r.Route("/admin", func(r chi.Router) {
 		r.Use(crossOrigin.Handler)
+		r.Use(custommw.AdminHeaders)
 
 		r.Get("/login", adminAuth.LoginPage)
 		r.Post("/login", adminAuth.Login)
@@ -426,6 +423,16 @@ func main() {
 
 			r.Get("/map", mapView.Render)
 			r.Get("/tiles", mapView.RenderTileCache)
+
+			// The metrics for a browser: /metrics wants a bearer token,
+			// which a browser cannot send, so the dashboard's link to it
+			// always answered 404. Here the login is the credential,
+			// whether or not METRICS_TOKEN is set.
+			r.Method(http.MethodGet, "/metrics", promhttp.Handler())
+
+			if cfg.PprofEnabled {
+				mountPprof(r)
+			}
 
 			// Admin API
 			r.Route("/api", func(r chi.Router) {
@@ -598,6 +605,26 @@ func main() {
 	slog.Info("Server stopped")
 }
 
+// minAdminPasswordLen is the ADMIN_PASSWORD length below which startup
+// warns. The login limiter allows five guesses per client and a hundred
+// from all clients together per quarter of an hour: some ten thousand a
+// day, which a short or common password does not outlast for long.
+const minAdminPasswordLen = 12
+
+// weakAdminPassword says why the admin password is easy to guess, or
+// returns "" when it is not, or when the dashboard is off.
+func weakAdminPassword(username, password string) string {
+	switch {
+	case username == "" || password == "":
+		return ""
+	case strings.EqualFold(password, username):
+		return "it is the same as the username"
+	case len(password) < minAdminPasswordLen:
+		return fmt.Sprintf("it has %d characters", len(password))
+	}
+	return ""
+}
+
 // minMetricsTokenLen is the METRICS_TOKEN length below which startup
 // warns. 24 characters of a random hex or base64 value is 96 bits or
 // more, beyond guessing at any request rate this server can answer.
@@ -644,6 +671,43 @@ func absPath(rel string) string {
 		return rel // best-effort fallback
 	}
 	return abs
+}
+
+// pprofPath is where the profiling endpoints live when PPROF_ENABLED is
+// set.
+const pprofPath = "/admin/debug/pprof"
+
+// mountPprof mounts net/http/pprof on the admin router, at pprofPath.
+//
+// Under /admin, behind the login: at /debug/pprof it answered anyone,
+// and besides describing the process it let a caller hold a CPU profile
+// or a trace open for as long as it named in ?seconds=. The session
+// cookie is scoped to /admin, which is one more reason the routes are
+// here and not merely wrapped in the login where they were. Scripts send
+// Basic credentials: `go tool pprof http://user:pass@host/admin/debug/pprof/heap`.
+//
+// Sub-profiles (heap, goroutine, allocs, block, mutex, threadcreate) are
+// routed through pprof.Index. It finds the profile's name by cutting the
+// literal "/debug/pprof/" off the path, so it is handed the path without
+// the /admin prefix; left as it is, every profile URL showed the index.
+//
+// The routes detach the caller's request deadline: pprof.Profile and
+// pprof.Trace honour ?seconds=N up to arbitrary durations, but the
+// global custommw.Timeout cancels r.Context() at REQUEST_TIMEOUT
+// (default 10s) and would cut a 60-second profile short without any
+// error surfaced to the client.
+func mountPprof(r chi.Router) {
+	index := http.StripPrefix("/admin", http.HandlerFunc(pprof.Index)).ServeHTTP
+	r.Route("/debug/pprof", func(r chi.Router) {
+		r.Use(detachRequestTimeout)
+		r.Get("/", index)
+		r.Get("/cmdline", pprof.Cmdline)
+		r.Get("/profile", pprof.Profile)
+		r.Get("/symbol", pprof.Symbol)
+		r.Post("/symbol", pprof.Symbol)
+		r.Get("/trace", pprof.Trace)
+		r.Get("/{name}", index)
+	})
 }
 
 // detachRequestTimeout strips the upstream deadline and cancellation
