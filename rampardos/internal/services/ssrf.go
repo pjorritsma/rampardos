@@ -2,56 +2,101 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"syscall"
 )
 
-// blockedIP reports whether addr is an address this server must not be
-// talked into connecting to on a requester's behalf.
+// blockedNetworks are the ranges this server must not be talked into
+// connecting to on a requester's behalf: everything the IANA
+// special-purpose registries mark as not globally reachable.
 //
-// Loopback and private ranges reach services that are reachable only
-// because this process sits inside the network; link-local covers the
-// cloud metadata endpoints (169.254.169.254 and fd00:ec2::254), which
-// hand out credentials to anything that asks. Unspecified (0.0.0.0)
-// and multicast are refused because they do not name a host this
-// server has any business fetching from.
-func blockedIP(addr net.IP) bool {
-	if addr == nil {
+// Loopback and the private ranges reach services that are reachable
+// only because this process sits inside the network. Link-local covers
+// the cloud metadata endpoints (169.254.169.254 and fd00:ec2::254),
+// which hand out credentials to anything that asks; 100.64/10 holds
+// Alibaba's (100.100.100.200). The rest name no host this server has
+// any business fetching a marker from, and some are routed inside
+// networks precisely because nothing public uses them (198.18/15,
+// 240/4).
+//
+// A table, not a chain of net.IP helpers: what is refused is then one
+// list to read against the registry, and a missing range is a missing
+// line. The helpers covered loopback, private, link-local and
+// multicast and left the rest open.
+var blockedNetworks = mustPrefixes(
+	// IPv4
+	"0.0.0.0/8",       // "this network"; 0.0.0.0 reaches the local host
+	"10.0.0.0/8",      // private
+	"100.64.0.0/10",   // carrier-grade NAT
+	"127.0.0.0/8",     // loopback
+	"169.254.0.0/16",  // link-local, cloud metadata
+	"172.16.0.0/12",   // private
+	"192.0.0.0/24",    // IETF protocol assignments
+	"192.0.2.0/24",    // documentation
+	"192.88.99.0/24",  // 6to4 relay anycast (deprecated)
+	"192.168.0.0/16",  // private
+	"198.18.0.0/15",   // benchmarking
+	"198.51.100.0/24", // documentation
+	"203.0.113.0/24",  // documentation
+	"224.0.0.0/4",     // multicast
+	"240.0.0.0/4",     // reserved, limited broadcast
+	// IPv6
+	"::/96",          // unspecified, loopback, IPv4-compatible (deprecated)
+	"64:ff9b:1::/48", // local-use NAT64
+	"100::/64",       // discard-only
+	"2001::/23",      // IETF protocol assignments, Teredo
+	"2001:db8::/32",  // documentation
+	"2002::/16",      // 6to4: an IPv4 address in an IPv6 one
+	"fc00::/7",       // unique-local
+	"fe80::/10",      // link-local
+	"fec0::/10",      // site-local (deprecated)
+	"ff00::/8",       // multicast
+)
+
+// nat64Prefix is the well-known NAT64 prefix. An address in it is an
+// IPv4 address a gateway will connect to, so it is judged as that
+// address rather than refused or allowed wholesale.
+var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+
+func mustPrefixes(cidrs ...string) []netip.Prefix {
+	out := make([]netip.Prefix, len(cidrs))
+	for i, c := range cidrs {
+		out[i] = netip.MustParsePrefix(c)
+	}
+	return out
+}
+
+// blockedAddr reports whether addr is one this server must not connect
+// to for a requester. An invalid address is blocked.
+func blockedAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
 		return true
 	}
-	// An IPv4-mapped IPv6 address (::ffff:127.0.0.1) must be judged as
-	// the IPv4 address it carries, or every check below misses it.
-	if v4 := addr.To4(); v4 != nil {
-		addr = v4
+	// An IPv4-mapped IPv6 address (::ffff:127.0.0.1) is the IPv4
+	// address it carries; as IPv6 it would match none of the IPv4
+	// lines. A zone only names an interface.
+	addr = addr.Unmap().WithZone("")
+	if nat64Prefix.Contains(addr) {
+		b := addr.As16()
+		return blockedAddr(netip.AddrFrom4([4]byte(b[12:16])))
 	}
-	switch {
-	case addr.IsLoopback(),
-		addr.IsPrivate(),
-		addr.IsLinkLocalUnicast(),
-		addr.IsLinkLocalMulticast(),
-		addr.IsInterfaceLocalMulticast(),
-		addr.IsMulticast(),
-		addr.IsUnspecified():
-		return true
-	}
-	// Not covered by the helpers above: IPv6 unique-local (fc00::/7),
-	// the NAT64 well-known prefix, and 100.64/10 carrier-grade NAT.
-	if len(addr) == net.IPv6len {
-		if addr[0]&0xfe == 0xfc {
+	for _, p := range blockedNetworks {
+		if p.Contains(addr) {
 			return true
 		}
-		// 64:ff9b::/96 maps IPv4 into IPv6; judge the embedded address.
-		if addr[0] == 0x00 && addr[1] == 0x64 && addr[2] == 0xff && addr[3] == 0x9b {
-			return blockedIP(net.IP(addr[12:16]))
-		}
-	}
-	if v4 := addr.To4(); v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64 {
-		return true
 	}
 	return false
+}
+
+// blockedIP is blockedAddr for a net.IP.
+func blockedIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	return !ok || blockedAddr(addr)
 }
 
 // AssetHostPolicy decides which hosts an asset fetch may reach.
@@ -97,7 +142,7 @@ func (p *AssetHostPolicy) AllowedHosts() []string {
 // ErrBlockedAddress is returned when a fetch is refused. It deliberately
 // does not name the address: the caller supplied the URL, and telling
 // them which addresses answer turns this endpoint into a port scanner.
-var ErrBlockedAddress = fmt.Errorf("refusing to fetch from a non-public address")
+var ErrBlockedAddress = errors.New("refusing to fetch from a non-public address")
 
 // CheckURL rejects a URL this server will not fetch at all, before any
 // connection is made. It is a cheap first pass; the address check at
@@ -127,8 +172,10 @@ func (p *AssetHostPolicy) controlConn(_ string, address string, _ syscall.RawCon
 	if err != nil {
 		return ErrBlockedAddress
 	}
-	ip := net.ParseIP(host)
-	if ip == nil || blockedIP(ip) {
+	// ParseAddr, unlike net.ParseIP, keeps a zone and refuses nothing
+	// the dialer would dial; an address it cannot read is refused.
+	addr, err := netip.ParseAddr(host)
+	if err != nil || blockedAddr(addr) {
 		return ErrBlockedAddress
 	}
 	return nil

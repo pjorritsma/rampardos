@@ -357,7 +357,10 @@ visible in the code.
   break: an install that upgrades without setting the var loses its
   scraping until it does. A refusal is a 404, not a 401, so a guarded
   endpoint and one that was never mounted look the same; and like the
-  admin login it never sends `WWW-Authenticate`.
+  admin login it never sends `WWW-Authenticate`. A refusal is counted
+  as `metrics_auth`, not `admin_auth`, which is the signal for a
+  password-guessing run. Nothing limits guesses at the token — its
+  length is the defence, and startup warns when it is short.
 - Sessions are in memory (`sessionStore`), so logout really revokes and
   a restart signs everyone out. Form and Basic logins share one
   per-IP failure limit, keyed on the address `ClientIP` resolved.
@@ -468,6 +471,14 @@ visible in the code.
   `AssetHostPolicy` refuses private, loopback, link-local (cloud
   metadata), CGNAT, unique-local and unspecified addresses, and any
   scheme but http(s).
+- What is refused is the `blockedNetworks` table in `ssrf.go`: every
+  range the IANA special-purpose registries mark as not globally
+  reachable. It replaced a chain of `net.IP` helpers, which covered
+  loopback, private, link-local and multicast and left the rest open
+  (`0/8`, `198.18/15`, `240/4`, 6to4, Teredo, IPv4-compatible). Add a
+  range as a line there, with a line in `TestBlockedIPClassification`.
+  The NAT64 well-known prefix is the one range judged by the IPv4
+  address it carries rather than refused whole.
 - The check runs in the dialer's `Control` hook, **not** on the URL.
   The client follows redirects, so a public-looking URL can still land
   on 169.254.169.254, and a name resolved up front can resolve
@@ -497,6 +508,14 @@ visible in the code.
   ride a connection the configured fetch opened, past the dial-time
   check. `TestConfiguredDownloadReachesAnInternalHost` covers it.
   Never hand `DownloadConfiguredFile` a URL or host from a request.
+- A marker is bounded twice, because its URL is the requester's:
+  `AssetMaxBytes` (16 MiB) on the download, checked against the
+  announced length and again while reading, since a chunked body
+  announces none; and `maxMarkerPixels` on the decode
+  (`loadMarkerImage`), since a decoder allocates for the dimensions
+  the header claims — 33 bytes announcing 60000×60000 asked for
+  ~13 GiB. The timeout alone bounded neither. Tiles share the byte
+  bound and not the pixel one: their URLs are the admin's.
 - The dataset download manager has its own client and is admin-only, so
   it is deliberately not behind this policy: an operator may well pull
   an mbtiles from a host inside their network.

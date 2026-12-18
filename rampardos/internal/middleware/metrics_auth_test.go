@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/lenisko/rampardos/internal/services"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func metricsBody() http.Handler {
@@ -91,4 +94,51 @@ func containsMetric(body string) bool {
 		}
 	}
 	return false
+}
+
+// errorCount reads rampardos_errors_total{type,reason} from the default
+// registry, where the metrics manager registers it.
+func errorCount(t *testing.T, typ, reason string) float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, f := range families {
+		if f.GetName() != "rampardos_errors_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["type"] == typ && labels["reason"] == reason {
+				return m.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+// A refused scrape is counted as its own kind of error. Under the admin
+// login's label it read as failed dashboard logins, which is the signal
+// an operator watches for a password-guessing run.
+func TestMetricsAuthRefusalHasItsOwnErrorLabel(t *testing.T) {
+	if services.GlobalMetrics == nil {
+		services.InitMetrics()
+	}
+	h := MetricsAuth("s3cret", metricsBody())
+
+	metricsBefore := errorCount(t, "metrics_auth", "http_404")
+	adminBefore := errorCount(t, "admin_auth", "http_404")
+	scrape(t, h, "Bearer wrong")
+	scrape(t, h, "")
+
+	if got := errorCount(t, "metrics_auth", "http_404") - metricsBefore; got != 2 {
+		t.Errorf("metrics_auth errors rose by %v, want 2", got)
+	}
+	if got := errorCount(t, "admin_auth", "http_404") - adminBefore; got != 0 {
+		t.Errorf("admin_auth errors rose by %v for a refused scrape, want 0", got)
+	}
 }

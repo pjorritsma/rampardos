@@ -17,8 +17,9 @@ import (
 
 // HTTPService handles all HTTP client operations
 type HTTPService struct {
-	generalClient  *http.Client
-	downloadClient *http.Client // For large file downloads (no overall timeout)
+	// downloadClient fetches URLs a requester may have chosen (markers).
+	// No overall timeout: each download bounds itself, body included.
+	downloadClient *http.Client
 	// configuredClient fetches URLs an admin configured (external
 	// style tiles). Same policy, except that the configured URL's own
 	// host may be internal. It has its own transport on purpose: a
@@ -46,17 +47,8 @@ func InitHTTPService(cfg *config.Config) {
 
 	globalHTTPService = &HTTPService{
 		assetPolicy: policy,
-		generalClient: &http.Client{
-			Timeout: cfg.HTTPTimeout, // 0 = unlimited
-			Transport: &http.Transport{
-				MaxIdleConns:        cfg.HTTPMaxConns,
-				MaxIdleConnsPerHost: cfg.HTTPMaxConns,
-				MaxConnsPerHost:     cfg.HTTPMaxConns,
-				IdleConnTimeout:     90 * time.Second,
-			},
-		},
 		downloadClient: &http.Client{
-			Timeout: 0, // No overall timeout for large files (100GB+)
+			Timeout: 0,
 			Transport: &http.Transport{
 				DialContext:           policy.DialContext(dialer),
 				ResponseHeaderTimeout: 30 * time.Second,
@@ -80,9 +72,13 @@ func InitHTTPService(cfg *config.Config) {
 	}
 }
 
-// getClient returns the appropriate client for the given host.
-func (s *HTTPService) getClient(_ string) *http.Client {
-	return s.generalClient
+// AssetAllowedHosts lists the hosts ASSET_ALLOWED_HOSTS exempts from
+// the public-address rule, for logging at startup.
+func AssetAllowedHosts() []string {
+	if globalHTTPService == nil {
+		return nil
+	}
+	return globalHTTPService.assetPolicy.AllowedHosts()
 }
 
 // AssetDownloadTimeout bounds one tile or marker download, body included.
@@ -92,10 +88,24 @@ func (s *HTTPService) getClient(_ string) *http.Client {
 // singleflight key, and every request and seed waiting on it, forever.
 const AssetDownloadTimeout = 30 * time.Second
 
+// AssetMaxBytes bounds the size of one tile or marker download. A
+// marker URL is the requester's choice, and without a bound it could
+// name anything: the timeout alone let through whatever arrives in 30
+// seconds, written to the cache disk. A map tile or a marker icon is
+// far smaller; 16 MiB leaves room for a large tile at scale 4.
+const AssetMaxBytes = 16 << 20
+
+// assetMaxBytes is AssetMaxBytes, as a variable so a test can lower it.
+var assetMaxBytes int64 = AssetMaxBytes
+
+// ErrAssetTooLarge is returned for a download over AssetMaxBytes.
+var ErrAssetTooLarge = errors.New("asset is larger than the download limit")
+
 // DownloadFile downloads a file from a URL and saves it to the specified path.
 // A timeout > 0 bounds the whole download, body included; 0 leaves only
-// ctx and the client's response-header timeout, for large files that
-// must not be cut off mid-transfer.
+// ctx and the client's response-header timeout. Either way the file may
+// be at most AssetMaxBytes: this is for tiles and markers, and datasets
+// have their own download manager.
 //
 // It is for URLs a requester may have chosen (markers): every address
 // it connects to must be public, or on ASSET_ALLOWED_HOSTS.
@@ -183,6 +193,13 @@ func downloadFile(ctx context.Context, fromURL, toPath, expectedType string, tim
 		}
 	}
 
+	// A length the server announces up front is refused before a byte
+	// is written; one it does not announce is caught by the read below.
+	if resp.ContentLength > assetMaxBytes {
+		GlobalMetrics.RecordError("http_client", "too_large")
+		return ErrAssetTooLarge
+	}
+
 	// Write to a temp file then rename atomically, so concurrent
 	// readers never see a partially-downloaded file.
 	dir := filepath.Dir(toPath)
@@ -195,12 +212,19 @@ func downloadFile(ctx context.Context, fromURL, toPath, expectedType string, tim
 		return fmt.Errorf("failed to create file: %w", err)
 	}
 
+	// One byte past the limit is read, to tell a file that is exactly
+	// the limit from one that goes on.
 	tmpName := file.Name()
-	written, err := io.Copy(file, resp.Body)
+	written, err := io.Copy(file, io.LimitReader(resp.Body, assetMaxBytes+1))
 	file.Close()
 	if err != nil {
 		os.Remove(tmpName)
 		return fmt.Errorf("failed to write file: %w", err)
+	}
+	if written > assetMaxBytes {
+		os.Remove(tmpName)
+		GlobalMetrics.RecordError("http_client", "too_large")
+		return ErrAssetTooLarge
 	}
 
 	if written == 0 {
@@ -213,63 +237,6 @@ func downloadFile(ctx context.Context, fromURL, toPath, expectedType string, tim
 		return err
 	}
 	return nil
-}
-
-// cancelOnClose wraps a ReadCloser to call cancel() when Close() is invoked.
-type cancelOnClose struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (c *cancelOnClose) Close() error {
-	err := c.ReadCloser.Close()
-	if c.cancel != nil {
-		c.cancel()
-	}
-	return err
-}
-
-// HTTPGet performs a GET request and returns the response.
-// Caller is responsible for closing the response body.
-func HTTPGet(ctx context.Context, fromURL string, timeout time.Duration) (*http.Response, error) {
-	if globalHTTPService == nil {
-		return nil, fmt.Errorf("HTTP service not initialized")
-	}
-
-	parsedURL, err := url.Parse(fromURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid URL: %w", err)
-	}
-	host := parsedURL.Host
-
-	// Apply timeout if specified
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fromURL, nil)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		req.Header.Set("User-Agent", "TileserverCache")
-		client := globalHTTPService.getClient(host)
-		resp, err := client.Do(req)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
-		return resp, nil
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fromURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "TileserverCache")
-
-	client := globalHTTPService.getClient(host)
-	return client.Do(req)
 }
 
 func hasPrefix(s, prefix string) bool {

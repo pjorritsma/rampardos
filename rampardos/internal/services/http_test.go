@@ -163,3 +163,72 @@ func TestConfiguredDialerStillGuardsOtherHosts(t *testing.T) {
 		t.Fatal("the requester-facing dialer honoured a configured host")
 	}
 }
+
+// lowerAssetLimit sets the download limit for one test.
+func lowerAssetLimit(t *testing.T, n int64) {
+	t.Helper()
+	prev := assetMaxBytes
+	assetMaxBytes = n
+	t.Cleanup(func() { assetMaxBytes = prev })
+}
+
+// A download is bounded in size, not only in time: a marker URL is the
+// requester's choice and could name anything, and 30 seconds of a fast
+// upstream is gigabytes on the cache disk. Both ways a server can send
+// a body are covered — with a length announced, and without.
+func TestDownloadRefusesAnOversizedBody(t *testing.T) {
+	InitMetrics()
+	InitHTTPService(&config.Config{HTTPMaxConns: 4})
+	lowerAssetLimit(t, 1024)
+
+	body := strings.Repeat("x", 4096)
+	// Announces its length and then sends nothing: the refusal has to
+	// come from the header alone. Reading the body to find out would
+	// run into the timeout instead.
+	announced := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer announced.Close()
+	streamed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		for i := 0; i < 4; i++ { // flushed, so chunked: no length up front
+			_, _ = w.Write([]byte(body[:1024]))
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer streamed.Close()
+
+	for name, url := range map[string]string{"announced": announced.URL, "streamed": streamed.URL} {
+		path := filepath.Join(t.TempDir(), "marker.png")
+		err := DownloadConfiguredFile(context.Background(), url, path, "image", 2*time.Second)
+		if !errors.Is(err, ErrAssetTooLarge) {
+			t.Errorf("%s: error %v, want ErrAssetTooLarge", name, err)
+		}
+		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+			t.Errorf("%s: an oversized download was kept", name)
+		}
+		if left, _ := filepath.Glob(path + ".tmp.*"); len(left) != 0 {
+			t.Errorf("%s: temp files left behind: %v", name, left)
+		}
+	}
+}
+
+// A file of exactly the limit is not over it.
+func TestDownloadAcceptsABodyAtTheLimit(t *testing.T) {
+	InitMetrics()
+	InitHTTPService(&config.Config{HTTPMaxConns: 4})
+	lowerAssetLimit(t, 1024)
+
+	srv := imageServer(t, strings.Repeat("x", 1024))
+	path := filepath.Join(t.TempDir(), "tile.png")
+	if err := DownloadConfiguredFile(context.Background(), srv.URL, path, "image", 2*time.Second); err != nil {
+		t.Fatalf("download at the limit refused: %v", err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != 1024 {
+		t.Fatalf("file: %v, %v; want 1024 bytes", info, err)
+	}
+}
