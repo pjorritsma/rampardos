@@ -26,8 +26,9 @@ const (
 
 	defaultAfterLogin = "/admin/stats"
 
-	// Failed logins allowed per client IP within loginWindow. Once
-	// spent, the IP is refused until the window ends.
+	// Failed logins allowed per client within loginWindow. Once spent,
+	// the client is refused until the window ends. A client is an IPv4
+	// address or an IPv6 /64 (see loginKey).
 	maxLoginFailures = 5
 	loginWindow      = 15 * time.Minute
 
@@ -67,7 +68,8 @@ type AdminAuthConfig struct {
 // AdminAuth guards the admin dashboard. Browsers log in through a form
 // and get an in-memory session cookie; scripts may still send HTTP Basic
 // credentials with each request. Both paths share one failed-login limit
-// per client IP. With no credentials configured the dashboard is off.
+// per client (see loginKey). With no credentials configured the
+// dashboard is off.
 //
 // It does not protect against cross-site requests by itself: mount it
 // behind http.CrossOriginProtection, because a browser that once used
@@ -131,13 +133,14 @@ func (a *AdminAuth) Middleware(next http.Handler) http.Handler {
 
 		if user, pass, ok := r.BasicAuth(); ok {
 			ip := clientIP(r)
-			if !a.limiter.attempt(ip) {
+			key := loginKey(ip)
+			if !a.limiter.attempt(key) {
 				recordAuthError(http.StatusTooManyRequests)
 				http.Error(w, "Too many failed logins, try again later.", http.StatusTooManyRequests)
 				return
 			}
 			if a.checkCredentials(user, pass) {
-				a.limiter.succeeded(ip)
+				a.limiter.succeeded(key)
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -186,7 +189,8 @@ func (a *AdminAuth) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	if !a.limiter.attempt(ip) {
+	key := loginKey(ip)
+	if !a.limiter.attempt(key) {
 		recordAuthError(http.StatusTooManyRequests)
 		data.Error = "Too many failed attempts. Try again in a few minutes."
 		a.render(w, http.StatusTooManyRequests, data)
@@ -201,7 +205,7 @@ func (a *AdminAuth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.limiter.succeeded(ip)
+	a.limiter.succeeded(key)
 	token, err := a.sessions.create(a.ttl)
 	if err != nil {
 		slog.Error("Failed to create admin session", "error", err)
@@ -307,6 +311,14 @@ func clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// loginKey is what a client's failed logins are counted on: the address
+// for IPv4, the /64 for IPv6, as the render limiter keys its budgets.
+// Counted per address, one IPv6 client, which is handed a whole /64, had
+// 2^64 counters and was held back by the global limit alone. Reaching
+// that limit refuses password logins from everyone, so a single client
+// could keep the dashboard's login shut for as long as it cared to.
+func loginKey(ip string) string { return renderKey(ip) }
+
 // sessionStore keeps admin sessions in memory: a restart or a logout
 // ends them, which a signed stateless cookie could not do.
 type sessionStore struct {
@@ -358,8 +370,8 @@ func (s *sessionStore) remove(token string) {
 	delete(s.sessions, token)
 }
 
-// loginLimiter counts failed logins per client IP, and from all clients
-// together, in fixed windows.
+// loginLimiter counts failed logins per client (a loginKey), and from all
+// clients together, in fixed windows.
 //
 // An attempt is counted as a failure before the password is checked
 // (attempt) and taken back when it was right (succeeded). Checking the

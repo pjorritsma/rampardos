@@ -199,6 +199,44 @@ func TestFailedLoginsAreRateLimited(t *testing.T) {
 	}
 }
 
+// An IPv6 client holds a whole /64, so its failures are counted on the
+// prefix: counted per address, every guess came from a fresh one and
+// only the global limit, which locks everyone out, held it back.
+func TestLoginLimitCountsAnIPv6PrefixAsOneClient(t *testing.T) {
+	a, _, _ := newTestAuth(t)
+	login := func(pass, addr string) int {
+		r := loginRequest("admin", pass, "", "192.0.2.1")
+		r.RemoteAddr = "[" + addr + "]:1234"
+		rec := httptest.NewRecorder()
+		a.Login(rec, r)
+		return rec.Code
+	}
+
+	for i := 0; i < maxLoginFailures; i++ {
+		if code := login("nope", fmt.Sprintf("2001:db8:1:2::%x", i+1)); code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status = %d, want 401", i, code)
+		}
+	}
+	// A fresh address in the same /64 is the same client: locked out,
+	// even with the right password.
+	if code := login("secret", "2001:db8:1:2:ffff::1"); code != http.StatusTooManyRequests {
+		t.Fatalf("same /64, new address: status = %d, want 429", code)
+	}
+	// Basic auth shares the count.
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/settings/debug", nil)
+	req.RemoteAddr = "[2001:db8:1:2::abcd]:1"
+	req.SetBasicAuth("admin", "secret")
+	rec := httptest.NewRecorder()
+	a.Middleware(okHandler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("basic from the same /64: status = %d, want 429", rec.Code)
+	}
+	// The neighbouring /64 is somebody else.
+	if code := login("secret", "2001:db8:1:3::1"); code != http.StatusSeeOther {
+		t.Fatalf("other /64: status = %d, want 303", code)
+	}
+}
+
 // Parallel guesses from one IP must not all pass the limit check before
 // any failure is counted: at most maxLoginFailures passwords are checked.
 func TestParallelFailedLoginsShareTheLimit(t *testing.T) {
