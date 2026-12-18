@@ -12,8 +12,8 @@ import (
 // middleware.Logger so request logs share the structured slog format
 // used by the rest of the server, and so proxy headers
 // (X-Forwarded-For, X-Real-IP, CF-Connecting-IP) are captured —
-// chi's RealIP only honours the first two, and only logs the result
-// in r.RemoteAddr without surfacing the original chain.
+// ClientIP reads only X-Forwarded-For, and only from a trusted proxy,
+// and leaves just its verdict in r.RemoteAddr, not the original chain.
 func RequestLogger() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

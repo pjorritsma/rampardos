@@ -227,12 +227,18 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 		cached bool
 	}
 	genCtx := context.WithoutCancel(r.Context())
+	// rendered: this request ran the composition itself. singleflight
+	// runs the callback in the leader's own call only, so a follower
+	// sharing the result leaves it false — and is not charged, where
+	// its cached=false would have billed every joiner for one render.
+	rendered := false
 	v, sfErr, _ := h.sfg.Do(path, func() (any, error) {
 		if !nocache && services.GlobalCompositeImageCache != nil {
 			if cached, ok := services.GlobalCompositeImageCache.Get(services.CompositeKindMulti, path); ok {
 				return sfgResult{img: cached, cached: true}, nil
 			}
 		}
+		rendered = true
 
 		componentImages := make([]image.Image, len(mapsToGenerate))
 		var wg sync.WaitGroup
@@ -280,8 +286,9 @@ func (h *MultiStaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Req
 	res := v.(sfgResult)
 	composed := res.img
 	cached := res.cached
-	// Same contract as the staticmap path: only real work is charged.
-	if !cached {
+	// Same contract as the staticmap path: only work this request ran
+	// is charged.
+	if rendered {
 		custommw.ChargeRender(r)
 	}
 	encoded, err := utils.EncodeImage(composed, filepath.Ext(path))

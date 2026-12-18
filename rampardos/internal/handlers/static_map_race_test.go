@@ -328,3 +328,79 @@ func TestEnsureBaseSingleflightDedupesSiblings(t *testing.T) {
 		t.Fatalf("expected no extra render fn entries, got %d", extra)
 	}
 }
+
+// TestSharedRenderIsRenderedByOneCaller pins what the render limiter
+// charges on. N concurrent requests for one map share a single render
+// through singleflight; exactly one of them — the one that ran it —
+// reports rendered. The others report cached=false like the leader
+// (the image is fresh), which is why the limiter must not charge on
+// !cached: it billed all N for the one render.
+//
+// Same barrier as TestEnsureBaseSingleflightDedupesSiblings: the
+// render blocks on gate until every caller has started.
+func TestSharedRenderIsRenderedByOneCaller(t *testing.T) {
+	prev := services.GlobalCompositeImageCache
+	services.GlobalCompositeImageCache = services.NewCompositeImageCache(16, 64<<20)
+	t.Cleanup(func() { services.GlobalCompositeImageCache = prev })
+
+	const N = 8
+	var renders, rendered atomic.Int32
+	started := make(chan struct{}, N)
+	reached := make(chan struct{}, N+1)
+	gate := make(chan struct{})
+
+	renderFn := func(ctx context.Context, sm models.StaticMap, basePath string) (image.Image, error) {
+		renders.Add(1)
+		reached <- struct{}{}
+		<-gate
+		img := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+		img.Set(0, 0, color.RGBA{A: 255})
+		return img, nil
+	}
+	h, cleanup := raceTestHandler(t, renderFn)
+	defer cleanup()
+
+	sm := raceTestStaticMap()
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	for range N {
+		wg.Go(func() {
+			started <- struct{}{}
+			_, cached, r, err := h.generateStaticMapShared(ctx, sm, false)
+			if err != nil {
+				t.Errorf("generateStaticMapShared: %v", err)
+			}
+			if cached {
+				t.Error("a caller of the shared fresh render reported cached")
+			}
+			if r {
+				rendered.Add(1)
+			}
+		})
+	}
+
+	for range N {
+		<-started
+	}
+	<-reached
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if got := renders.Load(); got != 1 {
+		t.Fatalf("expected 1 render for %d concurrent callers, got %d", N, got)
+	}
+	if got := rendered.Load(); got != 1 {
+		t.Fatalf("%d of %d callers reported rendered, want 1: only the caller that ran the render is charged", got, N)
+	}
+
+	// Afterwards it is a cache hit: free, and not rendered.
+	_, cached, r, err := h.generateStaticMapShared(ctx, sm, false)
+	if err != nil {
+		t.Fatalf("cached call: %v", err)
+	}
+	if !cached || r {
+		t.Fatalf("cached call: cached=%v rendered=%v, want true/false", cached, r)
+	}
+}

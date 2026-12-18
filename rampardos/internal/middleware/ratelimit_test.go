@@ -3,6 +3,8 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -104,8 +106,227 @@ func TestRenderLimitDisabled(t *testing.T) {
 	}
 }
 
-// The tracked-IP cap bounds memory against forged X-Forwarded-For,
-// and must not refuse the caller that trips it.
+// An exempt network is the install's own consumer: never refused and
+// never charged, however much it renders. Everyone else is still
+// limited.
+func TestRenderLimitExemptNetworks(t *testing.T) {
+	exempt, err := ParseNetworks("", InternalNetworks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: 2, Exempt: exempt})
+	h := RenderLimit(l, nil)(billingHandler(true))
+
+	for _, ip := range []string{"172.18.0.5", "127.0.0.1"} {
+		for i := range 50 {
+			if rec := request(t, h, ip); rec.Code != http.StatusOK {
+				t.Fatalf("exempt %s, render %d: status %d, want 200", ip, i+1, rec.Code)
+			}
+		}
+	}
+	l.mu.Lock()
+	n := len(l.buckets)
+	l.mu.Unlock()
+	if n != 0 {
+		t.Errorf("exempt clients hold %d buckets, want none", n)
+	}
+
+	for range 2 {
+		request(t, h, "203.0.113.9")
+	}
+	if rec := request(t, h, "203.0.113.9"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("public client past its burst: status %d, want 429", rec.Code)
+	}
+}
+
+// Burst bounds the renders one client has in flight, not just the ones
+// it has already been charged for. Checked against spent tokens alone,
+// all ten of these passed on the first token: none had been charged
+// yet when the others were admitted.
+func TestRenderLimitBoundsRendersInFlight(t *testing.T) {
+	const burst, callers = 3, 10
+	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: burst})
+	now := time.Now()
+	l.now = func() time.Time { return now } // no refill mid-test
+
+	entered := make(chan struct{}, callers)
+	gate := make(chan struct{})
+	h := RenderLimit(l, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-gate
+		ChargeRender(r)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	var served, refused atomic.Int32
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Go(func() {
+			switch rec := request(t, h, "203.0.113.20"); rec.Code {
+			case http.StatusOK:
+				served.Add(1)
+			case http.StatusTooManyRequests:
+				refused.Add(1)
+			default:
+				t.Errorf("status %d, want 200 or 429", rec.Code)
+			}
+		})
+	}
+
+	// The admitted renders block on gate, so nothing is charged yet:
+	// the refusals below come from the claims alone.
+	for range burst {
+		<-entered
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for refused.Load() < callers-burst && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := refused.Load(); got != callers-burst {
+		t.Errorf("%d refused while %d renders were in flight, want %d", got, burst, callers-burst)
+	}
+	select {
+	case <-entered:
+		t.Errorf("more than %d renders in flight at burst %d", burst, burst)
+	default:
+	}
+
+	close(gate)
+	wg.Wait()
+	if got := served.Load(); got != burst {
+		t.Errorf("%d served, want %d", got, burst)
+	}
+	// All three rendered, so the budget is spent, not merely claimed.
+	if rec := request(t, h, "203.0.113.20"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("after %d renders at burst %d: status %d, want 429", burst, burst, rec.Code)
+	}
+}
+
+// A request that turns out free hands its claim back: it holds budget
+// only while it is in flight.
+func TestRenderLimitFreeRequestReturnsItsClaim(t *testing.T) {
+	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: 2})
+	now := time.Now()
+	l.now = func() time.Time { return now }
+
+	entered := make(chan struct{}, 2)
+	gate := make(chan struct{})
+	var calls atomic.Int32
+	h := RenderLimit(l, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Only the first two hold their claim open. A third that is
+		// wrongly admitted returns at once, so the test fails on its
+		// status instead of hanging on the gate it would close itself.
+		if calls.Add(1) <= 2 {
+			entered <- struct{}{}
+			<-gate
+		}
+		w.WriteHeader(http.StatusOK) // never calls ChargeRender
+	}))
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { request(t, h, "203.0.113.21") })
+	}
+	<-entered
+	<-entered
+	if rec := request(t, h, "203.0.113.21"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("third request with both tokens claimed: status %d, want 429", rec.Code)
+	}
+	close(gate)
+	wg.Wait()
+
+	l.mu.Lock()
+	b := l.buckets[renderKey("203.0.113.21")]
+	tokens, inflight := b.tokens, b.inflight
+	l.mu.Unlock()
+	if tokens != 2 || inflight != 0 {
+		t.Errorf("after two free requests: tokens=%v inflight=%d, want 2 and 0", tokens, inflight)
+	}
+}
+
+// A handler that panics must not keep its claim, or each panic would
+// cost the client a token for good.
+func TestRenderLimitPanicReturnsItsClaim(t *testing.T) {
+	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: 1})
+	h := RenderLimit(l, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}))
+	func() {
+		defer func() { _ = recover() }()
+		request(t, h, "203.0.113.22")
+	}()
+
+	l.mu.Lock()
+	inflight := l.buckets[renderKey("203.0.113.22")].inflight
+	l.mu.Unlock()
+	if inflight != 0 {
+		t.Errorf("inflight=%d after a panicking handler, want 0", inflight)
+	}
+}
+
+// An IPv6 client holds a whole /64, so the budget is the /64's: every
+// address in it draws on one bucket. IPv4 stays per address.
+func TestRenderLimitKeysIPv6OnThePrefix(t *testing.T) {
+	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: 2})
+	h := RenderLimit(l, nil)(billingHandler(true))
+
+	from := func(remote string) int {
+		req := httptest.NewRequest(http.MethodGet, "/staticmap", nil)
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	from("[2001:db8:1:2::1]:1")
+	from("[2001:db8:1:2:aaaa:bbbb:cccc:dddd]:1")
+	if code := from("[2001:db8:1:2::3]:1"); code != http.StatusTooManyRequests {
+		t.Errorf("third address in one /64 at burst 2: status %d, want 429", code)
+	}
+	if code := from("[2001:db8:1:3::1]:1"); code != http.StatusOK {
+		t.Errorf("address in another /64: status %d, want 200", code)
+	}
+
+	for key, want := range map[string]string{
+		"2001:db8:1:2::1":     "2001:db8:1:2::/64",
+		"198.51.100.7":        "198.51.100.7",
+		"::ffff:198.51.100.7": "198.51.100.7", // IPv4-mapped is the IPv4 client
+		"not-an-address":      "not-an-address",
+	} {
+		if got := renderKey(key); got != want {
+			t.Errorf("renderKey(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// Pruning must not drop a bucket whose requests are still in flight:
+// their claims would go with it, and the client's next request would
+// start on a fresh, full bucket.
+func TestRenderLimitPruneKeepsBucketsInFlight(t *testing.T) {
+	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: 5})
+	b, _ := l.reserve("203.0.113.23")
+	if b == nil {
+		t.Fatal("fresh client refused")
+	}
+	l.reserve("203.0.113.24")
+	idle, _ := l.reserve("203.0.113.25")
+	l.settle(idle, false)
+
+	l.mu.Lock()
+	l.pruneLocked(l.now())
+	_, kept := l.buckets["203.0.113.23"]
+	_, dropped := l.buckets["203.0.113.25"]
+	l.mu.Unlock()
+	if !kept {
+		t.Error("bucket with a request in flight was pruned")
+	}
+	if dropped {
+		t.Error("idle full bucket survived the prune")
+	}
+}
+
+// The tracked-IP cap bounds memory against a flood of addresses, and
+// must not refuse the caller that trips it.
 func TestRenderLimitBoundsTrackedIPs(t *testing.T) {
 	l := NewRenderLimiter(RenderLimitConfig{PerMinute: 60, Burst: 5})
 	h := RenderLimit(l, nil)(billingHandler(true))

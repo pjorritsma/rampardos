@@ -360,14 +360,26 @@ visible in the code.
   admin login it never sends `WWW-Authenticate`.
 - Sessions are in memory (`sessionStore`), so logout really revokes and
   a restart signs everyone out. Form and Basic logins share one
-  per-IP failure limit, keyed on RealIP's address.
+  per-IP failure limit, keyed on the address `ClientIP` resolved.
+- **Client address** (`custommw.ClientIP`, not chi's `RealIP`). chi
+  believed `True-Client-IP`, `X-Real-IP` and the *first*
+  `X-Forwarded-For` entry from any peer, so one header gave each
+  request a fresh address — a fresh render budget and login count.
+  Now a header counts only from a peer in `TRUSTED_PROXIES` (default:
+  loopback and private ranges), and `X-Forwarded-For` is walked from
+  the right to the first entry that is not a trusted proxy. Only that
+  header is read: the single-valued ones carry no chain, so a proxy
+  that doesn't set them forwards the client's own value and nothing
+  could tell. Don't add them back as a fallback.
 - `loginLimiter.attempt` counts an attempt as a failure *before* the
   password check and `succeeded` takes it back: checking first and
-  counting after let parallel guesses all pass. RealIP trusts
-  X-Forwarded-For, so a forger gets a fresh IP per guess; the global
-  limit (`maxGlobalLoginFailures` per window) bounds that, at the cost
-  that a flood blocks password logins for everyone until the window
-  ends (sessions keep working).
+  counting after let parallel guesses all pass. Where a forged
+  X-Forwarded-For is still believed (a trusted-proxy list wider than
+  the real proxies, a proxy that passes the header through) a forger
+  gets a fresh IP per guess; the global limit
+  (`maxGlobalLoginFailures` per window) bounds that, at the cost that
+  a flood blocks password logins for everyone until the window ends
+  (sessions keep working).
 
 ## Tile admin (map, tile cache, seeding)
 
@@ -415,13 +427,38 @@ visible in the code.
   requests sharing a viewport, which the caches absorb, while a caller
   sweeping parameters misses every cache and pays per request. Charging
   up front made those two indistinguishable.
-- `Allow` only reads the bucket; `Charge` may take it negative, so work
-  already spent is never forgiven, it only delays the next request.
-- Tracked IPs are capped (`maxTrackedRenderIPs`) because RealIP trusts
-  X-Forwarded-For. The cap is counted separately from the login
-  limiter's: a flood of forged addresses on these public routes must
-  not evict the entries holding back a password-guessing run. When the
-  map is full of live entries a fresh address is served from a scratch
+- The charge is keyed on `rendered` (this request ran the generation),
+  **not** on `!cached`. A singleflight follower gets the leader's
+  result, `cached=false` included — the stats rightly count a fresh
+  image — so charging on it billed N concurrent requests for one
+  viewport N times for one render. `rendered` is set inside the
+  `sfg.Do` callback, which runs in the leader's call only
+  (`TestSharedRenderIsRenderedByOneCaller`).
+- `RENDER_RATE_EXEMPT` (default: loopback and private ranges) is never
+  limited or charged. The install's own consumer is one address whose
+  requests nearly all miss the caches (0.2% final hits on a large
+  install), so at the default rate it was the first client refused.
+  The default is safe only because `ClientIP` no longer lets a public
+  caller claim a private address.
+- Admission **claims** a token (`reserve`) and the handler's return
+  settles it: a render spends it, a free request hands it back. A
+  check against spent tokens alone let one client start any number of
+  renders on a single token, since none had been charged when the
+  rest were admitted; the debt was booked after the queue was full.
+  The cost: a client can have at most as many requests in flight as it
+  has tokens, free ones included, so concurrent duplicates beyond that
+  get a 429 instead of joining the shared render. `pruneLocked` must
+  skip buckets with requests in flight, or their claims are lost.
+- Budgets are keyed by `renderKey`: the address for IPv4, the /64 for
+  IPv6. An IPv6 client is handed a whole /64, so a bucket per address
+  was 2^64 budgets with nothing forged. The login limiter still keys
+  per address; its global limit is what bounds that.
+- Tracked IPs are capped (`maxTrackedRenderIPs`) because a client can
+  still hold many addresses (an IPv6 prefix, or forged headers where
+  the proxy list is too wide). The cap is counted separately from the
+  login limiter's: a flood of addresses on these public routes must not
+  evict the entries holding back a password-guessing run. When the map
+  is full of live entries a fresh address is served from a scratch
   bucket rather than evicting a tracked one.
 
 ## Asset fetches (markers, external tiles)

@@ -243,7 +243,23 @@ func main() {
 	r := chi.NewRouter()
 
 	// Middleware
-	r.Use(middleware.RealIP)
+	//
+	// The client address keys the render limiter and the login failure
+	// limit, so it comes from X-Forwarded-For only when a trusted proxy
+	// sent it (see custommw.ClientIP). A bad list stops the server: a
+	// typo here would silently change whose headers are believed.
+	trustedProxies, err := custommw.ParseNetworks(cfg.TrustedProxies, custommw.InternalNetworks)
+	if err != nil {
+		slog.Error("Invalid TRUSTED_PROXIES", "error", err)
+		os.Exit(1)
+	}
+	if len(trustedProxies) == 0 {
+		slog.Info("No trusted proxies: X-Forwarded-For is ignored", "var", "TRUSTED_PROXIES")
+	} else {
+		slog.Info("X-Forwarded-For is believed from these networks only",
+			"networks", trustedProxies, "var", "TRUSTED_PROXIES")
+	}
+	r.Use(custommw.ClientIP(trustedProxies))
 	r.Use(custommw.RequestLogger())
 	r.Use(middleware.Recoverer)
 	r.Use(custommw.Timeout(cfg.RequestTimeout))
@@ -268,16 +284,25 @@ func main() {
 	// fills that queue, and a caller sweeping parameters misses every
 	// cache and can hold it alone. The limiter charges per client IP,
 	// and only for renders that actually ran (see ChargeRender), so
-	// 304s and shared viewports stay free.
+	// 304s and shared viewports stay free. Clients inside the network
+	// are exempt by default: the limit is for the public internet, and
+	// the install's own consumer would otherwise be the first refused.
+	renderExempt, err := custommw.ParseNetworks(cfg.RenderRateExempt, custommw.InternalNetworks)
+	if err != nil {
+		slog.Error("Invalid RENDER_RATE_EXEMPT", "error", err)
+		os.Exit(1)
+	}
 	renderLimiter := custommw.NewRenderLimiter(custommw.RenderLimitConfig{
 		PerMinute: cfg.RenderRatePerMinute,
 		Burst:     cfg.RenderRateBurst,
+		Exempt:    renderExempt,
 	})
 	if renderLimiter == nil {
 		slog.Warn("Render rate limiting disabled", "var", "RENDER_RATE_PER_MINUTE")
 	} else {
 		slog.Info("Render rate limiting enabled",
-			"perMinute", cfg.RenderRatePerMinute, "burst", cfg.RenderRateBurst)
+			"perMinute", cfg.RenderRatePerMinute, "burst", cfg.RenderRateBurst,
+			"exempt", renderExempt)
 	}
 	renderLimited := custommw.RenderLimit(renderLimiter, func(ip string) {
 		slog.Warn("Render rate limit exceeded", "ip", ip)

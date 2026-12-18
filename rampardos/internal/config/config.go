@@ -63,6 +63,17 @@ type Config struct {
 	// unauthenticated. 0 disables it.
 	RenderRatePerMinute float64
 	RenderRateBurst     float64
+	// RenderRateExempt lists client networks (CIDRs or addresses,
+	// comma-separated) the render limit never applies to. Empty means
+	// loopback and the private ranges, where the install's own consumer
+	// (poracle) normally sits; "off" exempts nobody.
+	RenderRateExempt string
+
+	// TrustedProxies lists the networks (CIDRs or addresses,
+	// comma-separated) whose X-Forwarded-For is believed when working
+	// out a client's address. Empty means loopback and the private
+	// ranges; "off" trusts nobody, for a server exposed directly.
+	TrustedProxies string
 
 	// Public API
 	CORSAllowedOrigins string // "*", comma-separated origins, or "off" (default: *): CORS on /tile, TileJSON and /styles
@@ -153,6 +164,9 @@ func Load() *Config {
 
 		RenderRatePerMinute: getEnvFloat("RENDER_RATE_PER_MINUTE", 60),
 		RenderRateBurst:     getEnvFloat("RENDER_RATE_BURST", 20),
+		RenderRateExempt:    strings.TrimSpace(os.Getenv("RENDER_RATE_EXEMPT")),
+
+		TrustedProxies: strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")),
 
 		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "*"),
 		PublicURL:          strings.TrimSuffix(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
