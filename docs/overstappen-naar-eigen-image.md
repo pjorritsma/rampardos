@@ -15,8 +15,11 @@ op 14 december 2026). Zie [Bijwerken](#bijwerken) voor latere versies.
 - Vier gedragsverschillen vragen een regel in je compose: CORS, de
   renderlimiet, `/metrics` en marker-URL's naar interne hosts.
 - Terugdraaien is dezelfde regel terugzetten.
-- Nog niet getest: dit image met echte data en stijlen, en als
-  niet-root gebruiker (`PUID:PGID`). Zie [Open punten](#open-punten).
+- De mappen moeten van je `PUID:PGID` zijn, ook de submappen onder
+  `Cache`. Zie [Vooraf: rechten op de mappen](#vooraf-rechten-op-de-mappen).
+- Lokaal getest als niet-root gebruiker met een voorbeeld-dataset. Nog
+  niet getest: echte data, stijlen en templates, en de keten met
+  BunkerWeb en Poracle. Zie [Wat getest is](#wat-getest-is).
 
 ## Het image
 
@@ -231,6 +234,31 @@ RENDER_RATE_BURST=100
 `RENDER_RATE_BURST` bereikt de container alleen als je er ook een regel
 voor onder `environment:` zet.
 
+## Vooraf: rechten op de mappen
+
+De container draait als `PUID:PGID` en moet in `Cache` en `TileServer`
+kunnen schrijven. Controleer dat vóór de overstap:
+
+```bash
+ls -ln Cache TileServer TileServer/Styles TileServer/Datasets
+```
+
+De eerste twee getallen per regel zijn eigenaar en groep; die moeten
+gelijk zijn aan `PUID` en `PGID` uit je `.env`. Let vooral op de
+submappen onder `Cache` (`Tile`, `Static`, `StaticMulti`, `Marker`,
+`Regeneratable`). Zijn die van root (`0 0`), dan start de server wel,
+maar geeft elke nieuwe tile een 500 en mislukt `pregenerate`, met
+`permission denied` in de log.
+
+Herstellen, met je eigen waarden voor `PUID:PGID`:
+
+```bash
+sudo chown -R 1000:1000 Cache TileServer Templates Markers
+```
+
+Een lege `Cache`-map is geen probleem: de server maakt de submappen
+zelf aan.
+
 ## Uitrollen
 
 ```bash
@@ -248,8 +276,10 @@ Vervang `<stijl>` door een van je stijl-ID's (te zien op `/styles`).
 
 **1. Start hij goed?** Kijk in de logs naar:
 
-- fouten bij het schrijven naar `Cache` of `TileServer` (rechten van
-  `PUID:PGID`);
+- `Renderer canary passed` (de renderer heeft bij het opstarten één
+  kaart kunnen maken);
+- `permission denied` bij het schrijven naar `Cache` of `TileServer`
+  (zie [Vooraf: rechten op de mappen](#vooraf-rechten-op-de-mappen));
 - `Render rate limiting disabled` (verwacht, met de limiet op 0);
 - `/metrics is closed` (verwacht zonder `METRICS_TOKEN`).
 
@@ -337,12 +367,38 @@ blijft staan en is voor beide versies leesbaar.
 - **Wijzigingen van lenisko komen niet vanzelf binnen.** Die moeten
   eerst in `develop` van deze fork gemerged en gebouwd worden.
 
+## Wat getest is
+
+Image `90472a5` is op 18 december 2026 lokaal gestart als gebruiker
+`1000:1000`, met de vier nieuwe variabelen uit de compose hierboven, de
+meegeleverde stijl `klokantech-basic` en een openbare voorbeeld-dataset
+(Zürich). De mappen waren van gebruiker 1000, `Cache` was leeg.
+
+| Onderdeel | Uitslag |
+|---|---|
+| Starten als niet-root, renderer-zelftest bij opstart | Geslaagd |
+| Dataset uploaden en activeren via het dashboard-API | Geslaagd; bestand en symlink zijn van gebruiker 1000 |
+| Tile van 512 px op scale 1 en 2, en `?tileSize=256` | 200, juiste afmetingen, weggeschreven in `Cache/Tile` |
+| Tweede verzoek voor dezelfde tile | Uit de cache |
+| Staticmap op scale 1 en 2 | 200, kaart met labels klopt |
+| Staticmap met `pregenerate=true`, daarna ophalen | Geslaagd; bestand in `Cache/Static` |
+| Lege `Cache`-map | Submappen worden zelf aangemaakt |
+| Scale 9 op `/tile`; `/metrics` zonder token | 400 en 404, zoals bedoeld |
+| `CORS_ALLOWED_ORIGINS=off` | Geen CORS-header |
+| Dashboard zonder login en met login | Doorverwijzing naar het inlogformulier; 200 |
+
+De log bevatte geen fouten. Het geheugengebruik na deze verzoeken was
+ongeveer 350 MB.
+
+Met submappen onder `Cache` die van root waren, gaven tiles een 500 en
+mislukte `pregenerate`. Vandaar de controle onder
+[Vooraf: rechten op de mappen](#vooraf-rechten-op-de-mappen).
+
 ## Open punten
 
-- Het image is gebouwd en door de tests in CI gekomen, maar nog nergens
-  uitgerold. Met echte datasets, stijlen en templates is het niet
-  geprobeerd.
-- Draaien als niet-root gebruiker (`user: "${PUID}:${PGID}"`) is niet
-  getest.
+- Het image is nog nergens uitgerold. Met echte datasets, stijlen en
+  templates is het niet geprobeerd.
+- Markers ophalen, Poracle zelf, en BunkerWeb met Cloudflare ervoor zijn
+  niet getest.
 - Of BunkerWeb een CORS-header van de backend vervangt of verdubbelt, is
   niet nagegaan. Daarom staat CORS in rampardos uit.
