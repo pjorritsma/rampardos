@@ -34,7 +34,10 @@ op 18 december 2026). Zie [Bijwerken](#bijwerken) voor latere versies.
 | `ghcr.io/pjorritsma/rampardos:latest` | Bestaat niet. `latest` wordt alleen vanaf `master` gebouwd. |
 
 - Elke push naar `develop` bouwt een image voor amd64 en arm64 en
-  geeft het de tags `develop` en de korte commit-hash.
+  geeft het de tags `develop` en de korte commit-hash. Een push naar
+  een andere branch draait alleen de tests; een image van zo'n branch
+  bouw je met de hand (Actions → Build and Push Docker Image → Run
+  workflow).
 - Het package is publiek: `docker pull` werkt zonder `docker login`.
 - Gebruik voor productie een vaste tag. Met `:develop` haalt een
   `docker compose pull` ongemerkt nieuwe wijzigingen binnen.
