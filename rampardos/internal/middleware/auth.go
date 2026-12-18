@@ -31,16 +31,17 @@ const (
 	maxLoginFailures = 5
 	loginWindow      = 15 * time.Minute
 
-	// Cap on IPs the limiter tracks. RealIP trusts X-Forwarded-For, so
-	// a client that forges it can pose as any number of IPs; the cap
-	// keeps that from growing the map without bound.
+	// Cap on IPs the limiter tracks. ClientIP believes X-Forwarded-For
+	// only from a trusted proxy, but a misconfigured proxy list, or a
+	// client with a whole IPv6 prefix, can still pose as any number of
+	// IPs; the cap keeps that from growing the map without bound.
 	maxTrackedIPs = 4096
 
 	// Failed logins allowed from all clients together within
-	// loginWindow. A forged X-Forwarded-For gives every guess a fresh
-	// IP, so the per-IP limit alone does not bound guessing. Spent, it
-	// refuses password logins from everyone until the window ends;
-	// existing sessions keep working.
+	// loginWindow. Where a forged X-Forwarded-For is believed (see the
+	// cap above) every guess gets a fresh IP, so the per-IP limit alone
+	// does not bound guessing. Spent, it refuses password logins from
+	// everyone until the window ends; existing sessions keep working.
 	maxGlobalLoginFailures = 100
 )
 
@@ -298,7 +299,7 @@ func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
-// clientIP is the address chi's RealIP middleware left in RemoteAddr.
+// clientIP is the address the ClientIP middleware left in RemoteAddr.
 func clientIP(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host

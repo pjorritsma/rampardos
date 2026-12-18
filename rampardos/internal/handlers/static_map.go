@@ -170,12 +170,27 @@ func (h *StaticMapHandler) GetPregenerated(w http.ResponseWriter, r *http.Reques
 // StaticMapServed so dashboard panels that split by cached="true"
 // (cache-hit rate, hit-latency separation) stay populated.
 func (h *StaticMapHandler) GenerateStaticMap(ctx context.Context, staticMap models.StaticMap, nocache bool) (image.Image, bool, error) {
+	img, cached, _, err := h.generateStaticMapShared(ctx, staticMap, nocache)
+	return img, cached, err
+}
+
+// generateStaticMapShared is GenerateStaticMap plus rendered: whether
+// this call ran the generation itself. It is false for a cache hit and
+// for a singleflight follower, which got its image from the render
+// another request ran.
+//
+// rendered is what the render limiter charges on, and it is not
+// !cached: a follower's result is cached=false (the stats count it as
+// a fresh image), so charging on that billed N concurrent requests for
+// one viewport N times for a single render — the burst the limiter
+// promises is free.
+func (h *StaticMapHandler) generateStaticMapShared(ctx context.Context, staticMap models.StaticMap, nocache bool) (img image.Image, cached, rendered bool, err error) {
 	path := staticMap.Path()
 	basePath := staticMap.BasePath()
 
 	if !nocache && services.GlobalCompositeImageCache != nil {
 		if cached, ok := services.GlobalCompositeImageCache.Get(services.CompositeKindFinal, path); ok {
-			return cached, true, nil
+			return cached, true, false, nil
 		}
 	}
 
@@ -196,6 +211,9 @@ func (h *StaticMapHandler) GenerateStaticMap(ctx context.Context, staticMap mode
 				return sfgResult{img: cached, cached: true}, nil
 			}
 		}
+		// singleflight runs this callback in the leader's own call and
+		// in no follower's, so only the leader sees the flag set.
+		rendered = true
 		img, err := h.generateStaticMap(genCtx, path, basePath, staticMap, nocache)
 		if err != nil {
 			return nil, err
@@ -206,10 +224,10 @@ func (h *StaticMapHandler) GenerateStaticMap(ctx context.Context, staticMap mode
 		return sfgResult{img: img, cached: false}, nil
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, false, rendered, err
 	}
 	r := v.(sfgResult)
-	return r.img, r.cached, nil
+	return r.img, r.cached, rendered, nil
 }
 
 // sizeErrorLabel is the error metric label for a map SizeError refused,
@@ -291,12 +309,13 @@ func (h *StaticMapHandler) handleRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	img, cached, genErr := h.GenerateStaticMap(r.Context(), staticMap, nocache)
-	// Charge the render limiter only for work that actually ran. A
+	img, cached, rendered, genErr := h.generateStaticMapShared(r.Context(), staticMap, nocache)
+	// Charge the render limiter only for work this request ran. A
 	// composite-cache hit (and the 304 above, which returned already)
-	// cost nothing, so a shared viewport stays free however many
-	// clients ask for it.
-	if !cached {
+	// cost nothing, and neither did joining a render another request
+	// was already running, so a shared viewport stays free however
+	// many clients ask for it, at once or one after another.
+	if rendered {
 		custommw.ChargeRender(r)
 	}
 	if genErr != nil {

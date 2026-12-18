@@ -146,8 +146,10 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `RENDERER_TILE_CACHE_MB` | RAM budget for decompressed vector tiles shared by all renderer workers | `64` |
 | `RENDERER_AMBIENT_CACHE_MB` | Per-worker maplibre resource cache. Leave unset unless a local style pulls remote (non-mbtiles) sources | `0` while the tile store is active |
 | `EXPERIMENTAL_G_SAT` | Register a built-in Google Satellite external style | `true` |
-| `RENDER_RATE_PER_MINUTE` | Render work one client IP may cause per minute on `/staticmap` and `/multistaticmap`; `0` disables the limit. Only renders that actually ran are charged — 304s and cache hits are free | `60` |
-| `RENDER_RATE_BURST` | How much of that budget one IP may spend at once | `20` |
+| `RENDER_RATE_PER_MINUTE` | Render work one client may cause per minute on `/staticmap` and `/multistaticmap`; `0` disables the limit. Only renders that actually ran are charged — 304s and cache hits are free. A client is an IPv4 address or an IPv6 /64 | `60` |
+| `RENDER_RATE_BURST` | How much of that budget one client may spend at once. Also the most requests it may have in flight together: each holds one unit until it is known whether it rendered | `20` |
+| `RENDER_RATE_EXEMPT` | Client networks the render limit never applies to: comma-separated CIDRs or addresses, or `off` for none. Add your poracle host here if it reaches this server from a public address | loopback and private ranges |
+| `TRUSTED_PROXIES` | Networks whose `X-Forwarded-For` is believed when working out a client's address: comma-separated CIDRs or addresses, or `off` when the server is exposed directly. See [Client addresses](#client-addresses) | loopback and private ranges |
 | `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
 | `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
 | `ASSET_ALLOWED_HOSTS` | Comma-separated hostnames whose marker/tile fetches may reach private, loopback or link-local addresses. Empty (the default) fetches only public addresses | — |
@@ -252,10 +254,36 @@ request. Five failed logins from one IP within 15 minutes lock that IP
 out for the rest of the window. Cross-site `POST`/`PUT`/`DELETE`
 requests to `/admin` are refused (CSRF protection).
 
-The per-IP limit uses the client address after `X-Forwarded-For` /
-`X-Real-IP`, so expose the dashboard only through a proxy that sets
-those headers itself, and serve it over HTTPS: the password and the
-session cookie travel with every request.
+Serve the dashboard over HTTPS: the password and the session cookie
+travel with every request. The per-IP limit uses the client address
+worked out as described under [Client addresses](#client-addresses).
+
+### Client addresses
+
+The login failure limit and the render rate limit are both per client
+IP. A request's address is the connecting peer, unless that peer is in
+`TRUSTED_PROXIES`: then it is taken from `X-Forwarded-For`, read from
+the right, skipping entries that are themselves trusted proxies.
+`X-Real-IP` and `True-Client-IP` are not read.
+
+- **Behind a reverse proxy** on the same host or container network, the
+  default works, provided the proxy appends the client to
+  `X-Forwarded-For` (nginx: `proxy_set_header X-Forwarded-For
+  $proxy_add_x_forwarded_for;` — Caddy and Traefik do it unasked). A
+  proxy that sets only `X-Real-IP` makes every client look like the
+  proxy.
+- **Behind a CDN** in front of that proxy, add the CDN's ranges, or
+  every client is the CDN's edge address.
+- **Exposed directly**, set `TRUSTED_PROXIES=off`. This matters where
+  the port is published through Docker Desktop or rootless Docker:
+  there every client connects from the bridge gateway, a private
+  address, and would otherwise be believed — and exempt from the
+  render limit.
+
+Clients in `RENDER_RATE_EXEMPT` (by default the same loopback and
+private ranges) are never render-limited: that is where the install's
+own consumer normally sits, and nearly all of its requests are real
+renders.
 
 - `/admin/stats` — cache and request stats
 - `/admin/datasets` — upload, activate, combine, reload mbtiles
