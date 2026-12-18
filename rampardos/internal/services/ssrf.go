@@ -134,9 +134,41 @@ func (p *AssetHostPolicy) controlConn(_ string, address string, _ syscall.RawCon
 	return nil
 }
 
+// configuredHostKey carries, in a fetch's context, the host of a URL an
+// admin configured. See ConfiguredDialContext.
+type configuredHostKey struct{}
+
+// withConfiguredHost marks ctx as a fetch of an admin-configured URL on
+// host (a name or an IP literal, no port).
+func withConfiguredHost(ctx context.Context, host string) context.Context {
+	return context.WithValue(ctx, configuredHostKey{}, strings.ToLower(host))
+}
+
 // DialContext returns a dial function that refuses blocked addresses,
 // for an http.Transport. Hosts on the allowlist bypass the check.
 func (p *AssetHostPolicy) DialContext(base *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return p.dialContext(base, false)
+}
+
+// ConfiguredDialContext is DialContext for fetches of URLs an admin
+// configured (an external style's tile URL), not ones a requester
+// supplied. The host of the configured URL itself may be anywhere,
+// private addresses and IP literals included: the admin put it there,
+// and an internal tile server is an ordinary thing to point a style at.
+//
+// Only that host is let through, and only for that fetch. A redirect to
+// any other host is judged like a requester's URL, so a third-party
+// tile server still cannot send this server to 169.254.169.254.
+//
+// It must be the dialer of a transport used for nothing else. A
+// transport keeps connections and reuses them by host and port without
+// dialling again, so on a shared one a requester's marker URL naming
+// the internal tile server would ride a connection this let through.
+func (p *AssetHostPolicy) ConfiguredDialContext(base *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return p.dialContext(base, true)
+}
+
+func (p *AssetHostPolicy) dialContext(base *net.Dialer, configured bool) func(context.Context, string, string) (net.Conn, error) {
 	guarded := *base
 	guarded.Control = p.controlConn
 
@@ -144,6 +176,16 @@ func (p *AssetHostPolicy) DialContext(base *net.Dialer) func(context.Context, st
 		host, _, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, ErrBlockedAddress
+		}
+		// The transport hands the request's context values to the dial,
+		// so this is the host of the URL this very fetch was started
+		// for. An IP literal counts here, unlike on the allowlist: it
+		// exempts one fetch whose first hop the admin chose, not every
+		// fetch that ever lands on that address.
+		if configured {
+			if h, _ := ctx.Value(configuredHostKey{}).(string); h != "" && h == strings.ToLower(host) {
+				return base.DialContext(ctx, network, addr)
+			}
 		}
 		// Only an allowlisted *name* is exempt, never a bare IP. An
 		// address literal names no host, so exempting it would let

@@ -482,6 +482,21 @@ visible in the code.
 - `ErrBlockedAddress` never names the address. The caller chose the
   URL, so a distinguishable error would make this endpoint a port
   scanner.
+- External style tiles go through `DownloadConfiguredFile`, markers
+  through `DownloadFile`. A tile URL is the admin's (only the tile
+  numbers come from the request), and an internal tile server is an
+  ordinary thing to point a style at; behind the marker policy it
+  broke on upgrade, and one configured by IP literal could not be
+  allowlisted at all. The configured fetch lets through **only the
+  host of its own URL**, for that fetch — a redirect elsewhere is
+  judged like a marker URL, so a third-party tile server still cannot
+  send this server to 169.254.169.254.
+- That path has **its own client and transport**, and must keep them.
+  A transport reuses connections by host and port without dialling, so
+  on a shared one a marker URL naming the internal tile server would
+  ride a connection the configured fetch opened, past the dial-time
+  check. `TestConfiguredDownloadReachesAnInternalHost` covers it.
+  Never hand `DownloadConfiguredFile` a URL or host from a request.
 - The dataset download manager has its own client and is admin-only, so
   it is deliberately not behind this policy: an operator may well pull
   an mbtiles from a host inside their network.

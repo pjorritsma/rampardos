@@ -19,6 +19,12 @@ import (
 type HTTPService struct {
 	generalClient  *http.Client
 	downloadClient *http.Client // For large file downloads (no overall timeout)
+	// configuredClient fetches URLs an admin configured (external
+	// style tiles). Same policy, except that the configured URL's own
+	// host may be internal. It has its own transport on purpose: a
+	// connection it opened to an internal tile server must never be
+	// reused for a requester-chosen URL. See ConfiguredDialContext.
+	configuredClient *http.Client
 	// assetPolicy decides which addresses an asset fetch may reach. It
 	// is kept here so DownloadFile can reject a URL before dialling and
 	// report it as the caller's error, while the transport's dialer
@@ -60,6 +66,17 @@ func InitHTTPService(cfg *config.Config) {
 				IdleConnTimeout:       90 * time.Second,
 			},
 		},
+		configuredClient: &http.Client{
+			Timeout: 0,
+			Transport: &http.Transport{
+				DialContext:           policy.ConfiguredDialContext(dialer),
+				ResponseHeaderTimeout: 30 * time.Second,
+				MaxIdleConns:          cfg.HTTPMaxConns,
+				MaxIdleConnsPerHost:   cfg.HTTPMaxConns,
+				MaxConnsPerHost:       cfg.HTTPMaxConns,
+				IdleConnTimeout:       90 * time.Second,
+			},
+		},
 	}
 }
 
@@ -79,7 +96,24 @@ const AssetDownloadTimeout = 30 * time.Second
 // A timeout > 0 bounds the whole download, body included; 0 leaves only
 // ctx and the client's response-header timeout, for large files that
 // must not be cut off mid-transfer.
+//
+// It is for URLs a requester may have chosen (markers): every address
+// it connects to must be public, or on ASSET_ALLOWED_HOSTS.
 func DownloadFile(ctx context.Context, fromURL, toPath, expectedType string, timeout time.Duration) error {
+	return downloadFile(ctx, fromURL, toPath, expectedType, timeout, false)
+}
+
+// DownloadConfiguredFile is DownloadFile for a URL an admin configured:
+// an external style's tile URL. Its own host may be internal, which
+// DownloadFile would refuse; anything it redirects to elsewhere is
+// still held to the public-address rule.
+//
+// Never pass it a URL, or a host, that came from a request.
+func DownloadConfiguredFile(ctx context.Context, fromURL, toPath, expectedType string, timeout time.Duration) error {
+	return downloadFile(ctx, fromURL, toPath, expectedType, timeout, true)
+}
+
+func downloadFile(ctx context.Context, fromURL, toPath, expectedType string, timeout time.Duration, configured bool) error {
 	if globalHTTPService == nil {
 		return fmt.Errorf("HTTP service not initialized")
 	}
@@ -104,6 +138,12 @@ func DownloadFile(ctx context.Context, fromURL, toPath, expectedType string, tim
 	}
 	host := parsedURL.Host
 
+	client := globalHTTPService.downloadClient
+	if configured {
+		client = globalHTTPService.configuredClient
+		ctx = withConfiguredHost(ctx, parsedURL.Hostname())
+	}
+
 	startTime := time.Now()
 	GlobalMetrics.RecordHTTPClientRequest(host)
 
@@ -113,8 +153,8 @@ func DownloadFile(ctx context.Context, fromURL, toPath, expectedType string, tim
 	}
 	req.Header.Set("User-Agent", "TileserverCache")
 
-	// Use the shared download client (connection pooling, no overall timeout for large files)
-	resp, err := globalHTTPService.downloadClient.Do(req)
+	// A shared client (connection pooling, no overall timeout for large files)
+	resp, err := client.Do(req)
 	if err != nil {
 		GlobalMetrics.RecordHTTPClientError(host)
 		// A refused address is the caller's doing, not a transport

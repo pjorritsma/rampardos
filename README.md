@@ -152,7 +152,7 @@ centre. Full reference: `rampardos/internal/config/config.go`.
 | `TRUSTED_PROXIES` | Networks whose `X-Forwarded-For` is believed when working out a client's address: comma-separated CIDRs or addresses, or `off` when the server is exposed directly. See [Client addresses](#client-addresses) | loopback and private ranges |
 | `CORS_ALLOWED_ORIGINS` | CORS on `/tile`, TileJSON and `/styles`: `*`, a comma-separated list of origins, or `off` | `*` |
 | `PUBLIC_URL` | Base URL TileJSON puts in its tile URLs (e.g. `https://maps.example.com`); unset uses the request's host and `X-Forwarded-Proto` / `X-Forwarded-Host` | — |
-| `ASSET_ALLOWED_HOSTS` | Comma-separated hostnames whose marker/tile fetches may reach private, loopback or link-local addresses. Empty (the default) fetches only public addresses | — |
+| `ASSET_ALLOWED_HOSTS` | Comma-separated hostnames whose marker fetches may reach private, loopback or link-local addresses. Empty (the default) fetches markers only from public addresses. Not needed for an external style's tile server: the host in its URL is always reachable, internal or not | — |
 | `METRICS_TOKEN` | Bearer token a scraper must send to read `/metrics`. **Unset closes the endpoint** (404), so an existing install must set this to keep Prometheus scraping | — |
 | `PPROF_ENABLED` | Mount `/debug/pprof` for live profiling | `false` |
 

@@ -81,9 +81,10 @@ func main() {
 	// Initialize metrics
 	services.InitMetrics()
 
-	// Initialize HTTP service. Its asset fetches (markers, external
-	// tiles) refuse non-public addresses: marker URLs arrive on a
-	// public, unauthenticated endpoint.
+	// Initialize HTTP service. Marker fetches refuse non-public
+	// addresses: marker URLs arrive on a public, unauthenticated
+	// endpoint. External style tiles may reach the host an admin
+	// configured, wherever it is, but nothing it redirects to.
 	services.InitHTTPService(cfg)
 	if hosts := services.NewAssetHostPolicy(cfg.AssetAllowedHosts).AllowedHosts(); len(hosts) > 0 {
 		slog.Warn("Asset fetches may reach non-public addresses for these hosts",
