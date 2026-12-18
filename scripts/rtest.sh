@@ -6,7 +6,10 @@
 set -e
 tag=$1; shift
 cd "$(dirname "$0")/.."
-docker build -q --target rampardos-test -t "$tag" . >/dev/null
+# Not -q: it prints only the image id, so a failed build left just
+# "ERROR: failed to build" with none of the log that says why. The
+# build log goes to stderr, so stdout is still quiet on success.
+docker build --target rampardos-test -t "$tag" . >/dev/null
 # Quote each argument for the inner shell, so a -run regex with spaces
 # stays one argument. sed, unlike grep -v, exits 0 when it filters every
 # line, so pipefail reports go test's status alone.
