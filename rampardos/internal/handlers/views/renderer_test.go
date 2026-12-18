@@ -73,6 +73,11 @@ func TestAdminPagesRender(t *testing.T) {
 			continue
 		}
 		body := rec.Body.String()
+		for _, icon := range []string{`href="/favicon.ico"`, `href="/static/img/favicon.svg"`} {
+			if !strings.Contains(body, `<link rel="icon" `+icon) {
+				t.Errorf("%s: no icon link with %s", name, icon)
+			}
+		}
 		if name == "login.html" {
 			if strings.Contains(body, `href="/admin/datasets"`) {
 				t.Errorf("login page shows the navigation bar")
